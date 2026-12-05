@@ -1002,8 +1002,8 @@ end # testset
     add!(ch, pbc)
     dof_map = get_dof_map(ch)
     correct_dof_map = Dict{Int, Any}(
-        15 => [9 => 0, 10 => 1], # 15 -> 2 -> 10
-        16 => [9 => -1, 10 => 0], # 16 -> -1 -> -9
+        15 => [9 => -1, 10 => 0], # 15 -> 2 -> -9
+        16 => [9 => 0, 10 => -1], # 16 -> -1 -> -10
         7 => [3 => 0, 4 => 1],
         8 => [3 => -1, 4 => 0],
         1 => [9 => 0, 10 => 1],
@@ -1110,8 +1110,8 @@ end # testset
     close!(ch)
     dof_map = get_dof_map(ch)
     correct_dof_map = Dict{Int, Any}(
-        33 => [19 => 0, 20 => 1], # 33 -> 2 -> 20
-        34 => [19 => -1, 20 => 0], # 34 -> -1 -> -19
+        33 => [19 => -1, 20 => 0], # 33 -> 2 -> -19
+        34 => [19 => 0, 20 => -1], # 34 -> -1 -> -20
         39 => [9 => 0, 10 => 1],
         40 => [9 => -1, 10 => 0],
         7 => [3 => 0, 4 => 1],
@@ -1261,12 +1261,12 @@ end # testset
         10 => [7 => 0, 8 => 0, 9 => 1],
         11 => [7 => 0, 8 => 1, 9 => 0],
         12 => [7 => -1, 8 => 0, 9 => 0],
-        13 => [4 => 0, 5 => 0, 6 => 1],
+        13 => [4 => -1, 5 => 0, 6 => 0],
         14 => [4 => 0, 5 => 1, 6 => 0],
-        15 => [4 => -1, 5 => 0, 6 => 0],
-        22 => [7 => 0, 8 => 0, 9 => 1],
+        15 => [4 => 0, 5 => 0, 6 => -1],
+        22 => [7 => -1, 8 => 0, 9 => 0],
         23 => [7 => 0, 8 => 1, 9 => 0],
-        24 => [7 => -1, 8 => 0, 9 => 0],
+        24 => [7 => 0, 8 => 0, 9 => -1],
     )
     @test length(dof_map) == length(correct_dof_map)
     for (k, v) in dof_map
@@ -1373,6 +1373,25 @@ end # testset
     end
 
 end # testset
+
+@testset "periodic bc: rotation composition" begin
+    grid = generate_grid(Quadrilateral, (1, 1))
+    dh = DofHandler(grid)
+    add!(dh, :u, Lagrange{RefQuadrilateral, 1}()^2)
+    close!(dh)
+    R = [0.0 1.0; -1.0 0.0]
+    facet_map = collect_periodic_facets(grid, "left", "bottom", x -> Vec((x[2], -x[1])))
+    ch = ConstraintHandler(dh)
+    add!(ch, PeriodicDirichlet(:u, facet_map, R))
+    close!(ch)
+    d = celldofs(dh, 1)
+    u = zeros(ndofs(dh))
+    u[d[3:4]] = [1.0, 2.0]
+    apply!(u, ch)
+    @test u[d[1:2]] ≈ R * u[d[3:4]]
+    @test u[d[7:8]] ≈ R * u[d[1:2]]
+    @test (u[d[1:2]] + u[d[7:8]]) / 2 ≈ [0.5, -1.5]
+end
 
 @testset "periodic bc: legacy facet pairs" begin
     # The legacy constructor, which takes facetset name pairs, also locks the corners with

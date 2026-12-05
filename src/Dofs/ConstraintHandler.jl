@@ -1480,6 +1480,8 @@ function _add!(
 
     # Dof map for mirror dof => image dof
     dof_map = Dict{dof_map_t, dof_map_t}()
+    # Keep track of composed rotations when remapping intersecting boundaries.
+    n_rotations = rotation_matrix === nothing ? nothing : Dict{dof_map_t, Int}()
 
     n = ndofs_per_cell(ch.dh, first(facet_map).mirror[1])
     mirror_dofs = zeros(Ti, n)
@@ -1505,6 +1507,7 @@ function _add!(
                 # @info "$cdof => $mdof, but $mdof => $mdof′, remapping $cdof => $mdof′."
                 # TODO: Is this needed now when untangling below?
                 push!(dof_map, cdof => mdof′)
+                n_rotations === nothing || (n_rotations[cdof] = n_rotations[mdof] + 1)
                 # elseif haskey(dof_map, cdof) && dof_map[cdof] == mdof
                 # @info "$cdof => $mdof already in the set, skipping."
             elseif haskey(dof_map, cdof)
@@ -1514,6 +1517,7 @@ function _add!(
             else
                 # @info "$cdof => $mdof."
                 push!(dof_map, cdof => mdof)
+                n_rotations === nothing || (n_rotations[cdof] = 1)
             end
         end
     end
@@ -1525,6 +1529,7 @@ function _add!(
     for (k, v) in dof_map
         if haskey(dof_map, v)
             remaps[k] = get(remaps, v, dof_map[v])
+            n_rotations === nothing || (n_rotations[k] += n_rotations[v])
         end
     end
     for (k, v) in remaps
@@ -1614,9 +1619,10 @@ function _add!(
         else
             @assert inhomogeneity_map === nothing
             @assert rotation_matrix !== nothing
+            R = rotation_matrix^n_rotations[k]
             for (i, ki) in pairs(k)
                 # u_mirror = R ⋅ u_image
-                vs = Pair{Int, Tv}[v[j] => rotation_matrix[i, j] for j in 1:length(v)]
+                vs = Pair{Int, Tv}[v[j] => R[i, j] for j in 1:length(v)]
                 ac = AffineConstraint(ki, vs, zero(Tv))
                 add!(ch, ac)
             end
