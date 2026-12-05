@@ -13,7 +13,15 @@ SubDofHandler
 ```@docs
 add!(::DofHandler, ::Symbol, ::Interpolation)
 add!(::SubDofHandler, ::Symbol, ::Interpolation)
+add!(::Union{DofHandler, SubDofHandler}, ::FESpace)
 close!(::DofHandler)
+```
+
+## Finite element spaces
+```@docs
+AbstractFESpace
+FESpace
+ProductFESpace
 ```
 
 ## Algebraic variables and coupling descriptors
