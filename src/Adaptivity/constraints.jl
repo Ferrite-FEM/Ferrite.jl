@@ -1,5 +1,6 @@
 """
     ConformityConstraint(field_name::Symbol)
+    ConformityConstraint(space::FESpace)
 
 This constraint can be passed to the constraint handler when working with non-conforming meshes to
 add the affine constraints required to make the associated interpolation conforming. It applies to
@@ -15,6 +16,7 @@ For a full example visit the [adaptive heat equation tutorial](@ref tutorial-hea
 struct ConformityConstraint
     field_name::Symbol
 end
+ConformityConstraint(space::Ferrite.FESpace) = ConformityConstraint(space.name)
 
 # Redispatch on the grid type instead of constraining the `ConstraintHandler` type parameters.
 function Ferrite.add!(ch::ConstraintHandler{<:DofHandler}, cc::ConformityConstraint)
