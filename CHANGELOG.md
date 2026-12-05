@@ -137,6 +137,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixes
 
+ - `PeriodicDirichlet` composes rotations when remapping dofs on intersecting boundaries.
  - Untangle the tangled `AffineConstraints` in `close!` ([#1327])
  - Untangling of `AffineConstraint`s in `close!` no longer scales quadratically with the
    number of tangled constraints (substitution in topological order instead of a global
