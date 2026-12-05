@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
  - `FacetValues` now support triangles and quadrilaterals embedded in 3D, i.e. with a
    geometric interpolation such as `Lagrange{RefTriangle, 1}()^3`. ([#1573])
+ - New `FESpace(ip, name)` type that ties a field's name to its interpolation, and
+   `ProductFESpace` (`FESpace(ufield, pfield)` or `ufield ⊗ pfield`) to combine several
+   fields. Spaces can be used in place of the field name (and interpolation) in `add!`,
+   `CellValues`, `FacetValues`, `InterfaceValues`, `PointValues`, `Dirichlet`,
+   `ProjectedDirichlet`, `PeriodicDirichlet`, `ConformityConstraint`, `dof_range`,
+   `n_components`, `apply_analytical!`, `evaluate_at_grid_nodes` and
+   `evaluate_at_points`. A `ProductFESpace` passed to `CellValues` etc. creates
+   multi-field values. `getfieldinterpolation(sdh, space)` returns the interpolation
+   inferably. ([#1566])
  - `write_solution`, `write_cellset`, `write_facetset`, and `write_nodeset` now support
    `prefix` and `suffix` keyword arguments to customize exported data names. ([#1308],
    [#1570])
@@ -1663,3 +1672,4 @@ poking into Ferrite internals:
 [#1469]: https://github.com/Ferrite-FEM/Ferrite.jl/pull/1469
 [#1472]: https://github.com/Ferrite-FEM/Ferrite.jl/pull/1472
 [#1561]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1561
+[#1566]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1566

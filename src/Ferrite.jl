@@ -160,6 +160,9 @@ include("Export/VTKHDF.jl")
 # Point Evaluation
 include("PointEvalHandler.jl")
 
+# FESpace
+include("FESpace.jl")
+
 # Other
 include("soa_utils.jl")
 include("deprecations.jl")

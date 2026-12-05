@@ -23,6 +23,11 @@ export
     getnbasefunctions,
     getrefshape,
 
+    # FESpace
+    AbstractFESpace,
+    FESpace,
+    ProductFESpace,
+
     # Quadrature
     QuadratureRule,
     FacetQuadratureRule,
