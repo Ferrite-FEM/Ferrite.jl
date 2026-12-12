@@ -117,6 +117,34 @@ Ferrite.cell_to_vtkcell(::Type{VTKTestCellDefaultOrder}) = Ferrite.VTKCellTypes.
             @test keys(data.point_data) == Set(["u_bc"])
             @test data.point_data["u_bc"] == [abs(x[1]) ≈ 1 for x in get_node_coordinate.(getnodes(grid))]
         end
+        # Higher-order cells: write_constraints must mark every node on the
+        # constrained facets, including edge-midpoint nodes, not just corners.
+        # Regression test for https://github.com/Ferrite-FEM/Ferrite.jl/issues/192
+        mktempdir() do tmp
+            grid = generate_grid(QuadraticQuadrilateral, (4, 4))
+            dh = DofHandler(grid)
+            add!(dh, :u, Lagrange{RefQuadrilateral, 2}())
+            close!(dh)
+            ch = ConstraintHandler(dh)
+            ∂Ω = union(
+                getfacetset(grid, "left"), getfacetset(grid, "right"),
+                getfacetset(grid, "top"), getfacetset(grid, "bottom")
+            )
+            add!(ch, Dirichlet(:u, ∂Ω, (x, t) -> 0))
+            close!(ch)
+            fname = joinpath(tmp, "constraints_quadratic")
+            VTKGridFile(fname, dh) do vtk::VTKGridFile
+                @test Ferrite.write_constraints(vtk, ch) === vtk
+            end
+            data = read_vtk(fname * ".vtu")
+            test_vtk_grid(data, grid)
+            @test keys(data.point_data) == Set(["u_bc"])
+            xs = get_node_coordinate.(getnodes(grid))
+            xmin, xmax = extrema(x[1] for x in xs)
+            ymin, ymax = extrema(x[2] for x in xs)
+            on_boundary = [x[1] ≈ xmin || x[1] ≈ xmax || x[2] ≈ ymin || x[2] ≈ ymax for x in xs]
+            @test data.point_data["u_bc"] == on_boundary
+        end
     end
 
     @testset "discontinuous" begin
