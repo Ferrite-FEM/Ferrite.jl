@@ -3,7 +3,8 @@
 # ![](computational_homogenization-light.png)
 # ![](computational_homogenization-dark.png)
 #
-# *Figure 1*: von Mises stress in an RVE with 5 stiff inclusions embedded in a softer matrix
+# [[*Figure 1*](@ref tutorial-computational-homogenization-figure-1)](@id tutorial-computational-homogenization-figure-1):
+# von Mises stress in an RVE with 5 stiff inclusions embedded in a softer matrix
 # material that is loaded in shear. The problem is solved by using homogeneous Dirichlet
 # boundary conditions (left) and (strong) periodic boundary conditions (right).
 #
@@ -18,7 +19,7 @@
 # In this example we will solve the Representative Volume Element (RVE) problem for
 # computational homogenization of linear elasticity and compute the effective/homogenized
 # stiffness of an RVE with 5 stiff circular inclusions embedded in a softer matrix material
-# (see Figure 1).
+# (see [Figure 1](@ref tutorial-computational-homogenization-figure-1)).
 #
 # It is possible to obtain upper and lower bounds on the stiffness analytically, see for
 # example [Rule of mixtures](https://en.wikipedia.org/wiki/Rule_of_mixtures). An upper
@@ -176,6 +177,13 @@
 # \frac{1}{|\Omega_\Box|} \int_{\Omega_\Box}
 # \mathsf{E} : \boldsymbol{\varepsilon}[\boldsymbol{u}]\ \mathrm{d}\Omega.
 # ```
+#
+# In this tutorial the macroscopic strain ``\bar{\boldsymbol{\varepsilon}}`` is
+# *prescribed* -- the RVE problem is strain-driven. The complementary, stress-driven,
+# case -- prescribing the average stress and solving for the then unknown
+# ``\bar{\boldsymbol{\varepsilon}}`` -- is treated in the
+# [stress-driven homogenization](@ref tutorial-stress-driven-homogenization) tutorial,
+# which builds on this one.
 
 
 # ## Commented program
@@ -234,26 +242,20 @@ dirichlet = Dirichlet(
     [1, 2]
 )
 add!(ch_dirichlet, dirichlet)
-close!(ch_dirichlet)
-update!(ch_dirichlet, 0.0)
+close!(ch_dirichlet);
 
 # For periodic boundary conditions we use the [`PeriodicDirichlet`](@ref) constraint type,
 # which is very similar to the `Dirichlet` type, but instead of a passing a facetset we pass
 # a vector with "facet pairs", i.e. the mapping between mirror and image parts of the
-# boundary. In this example the `"left"` and `"bottom"` boundaries are mirrors, and the
-# `"right"` and `"top"` boundaries are the images.
+# boundary. The facet pairs are computed with [`collect_periodic_facets`](@ref). In this
+# example the `"left"` and `"bottom"` boundaries are mirrors, and the `"right"` and `"top"`
+# boundaries are the images.
 
-ch_periodic = ConstraintHandler(dh);
-periodic = PeriodicDirichlet(
-    :u,
-    ["left" => "right", "bottom" => "top"],
-    [1, 2]
-)
-add!(ch_periodic, periodic)
-close!(ch_periodic)
-update!(ch_periodic, 0.0)
+periodic_facets = collect_periodic_facets(grid, "left", "right")
+collect_periodic_facets!(periodic_facets, grid, "bottom", "top")
+periodic = PeriodicDirichlet(:u, periodic_facets, [1, 2]);
 
-# This will now constrain any degrees of freedom located on the mirror boundaries to
+# This will constrain any degrees of freedom located on the mirror boundaries to
 # the matching degree of freedom on the image boundaries. Internally this will create
 # a number of `AffineConstraint`s of the form `u_i = 1 * u_j + 0`:
 # ```julia
@@ -264,6 +266,25 @@ update!(ch_periodic, 0.0)
 # constructing such affine constraints since it computes the degree of freedom mapping
 # automatically.
 #
+# The periodic constraints determine the fluctuation field only up to a constant
+# translation, so we also need to remove this rigid body motion. Since the periodicity ties
+# the four corners of the RVE together we do this by prescribing the fluctuation to zero
+# in all of them, using a regular `Dirichlet` constraint on a vertexset with the corners.
+# We add it after the `PeriodicDirichlet` constraint, which means that it replaces the
+# periodic constraints between the corners, so all corners are simply prescribed to zero.
+# Note that it is generally not enough to lock just one of the corners: adding a
+# constraint for a degree of freedom that is already constrained replaces the old
+# constraint, so either the periodic constraint or the `Dirichlet` constraint of that
+# corner would be lost.
+
+addvertexset!(grid, "corners", x -> all(abs.(x) .≈ 0.5))
+corners = Dirichlet(:u, getvertexset(grid, "corners"), x -> zero(Vec{2}), [1, 2])
+
+ch_periodic = ConstraintHandler(dh)
+add!(ch_periodic, periodic)
+add!(ch_periodic, corners)
+close!(ch_periodic);
+
 # To simplify things we group the constraint handlers into a named tuple
 
 ch = (dirichlet = ch_dirichlet, periodic = ch_periodic);
@@ -403,10 +424,11 @@ function compute_stress(cellvalues::CellValues, dh::DofHandler, u, εᴹ, Ei, Em
     σ̄Ω = zero(SymmetricTensor{2, 2})
     Ω = 0.0 # Total volume
     inclusions = getcellset(dh.grid, "inclusions")
+    ue = zeros(eltype(u), ndofs_per_cell(dh))
     for cell in CellIterator(dh)
         E = cellid(cell) in inclusions ? Ei : Em
         reinit!(cellvalues, cell)
-        ue = u[celldofs(cell)]
+        ue .= @view u[celldofs(cell)]
         for q_point in 1:getnquadpoints(cellvalues)
             dΩ = getdetJdV(cellvalues, q_point)
             εμ = function_symmetric_gradient(cellvalues, q_point, ue)
@@ -525,10 +547,10 @@ VTKGridFile("homogenization", dh) do vtk
         ## Compute macroscopic solution
         apply_analytical!(uM, dh, :u, x -> εᴹ[i] ⋅ x)
         ## Dirichlet
-        write_solution(vtk, dh, uM + u.dirichlet[i], "_dirichlet_$i")
+        write_solution(vtk, dh, uM + u.dirichlet[i]; suffix = "_dirichlet_$i")
         write_projection(vtk, projector, σ.dirichlet[i], "σvM_dirichlet_$i")
         ## Periodic
-        write_solution(vtk, dh, uM + u.periodic[i], "_periodic_$i")
+        write_solution(vtk, dh, uM + u.periodic[i]; suffix = "_periodic_$i")
         write_projection(vtk, projector, σ.periodic[i], "σvM_periodic_$i")
     end
 end;

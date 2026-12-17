@@ -352,6 +352,52 @@ end
     sp_ic = add_sparsity_entries!(SparsityPattern(ndofs(dh), ndofs(dh)), dh; interface_coupling = trues(2, 2))
     sp_ic_topo = add_sparsity_entries!(SparsityPattern(ndofs(dh), ndofs(dh)), dh; interface_coupling = trues(2, 2), topology = ExclusiveTopology(grid))
     compare_patterns(sp_ic, sp_ic_topo)
+    # Passing only a topology (no interface_coupling) should not error
+    # (https://github.com/Ferrite-FEM/Ferrite.jl/issues/1029)
+    K_topo = allocate_matrix(dh; topology = ExclusiveTopology(grid))
+    @test K_topo == allocate_matrix(dh)
+end
+
+@testset "add_constraint_entries! reference" begin
+    # Compare against a direct implementation of the definition: every stored entry (i, j)
+    # is distributed through the constraint coefficients of i and/or j. Constrained dofs are
+    # skipped for keep_constrained = false.
+    function reference_constraint_entries(sp, ch, keep_constrained)
+        coeffs(d) = Ferrite.coefficients_for_dof(ch.dofmapping, ch.dofcoefficients, d)
+        skip(d) = !keep_constrained && haskey(ch.dofmapping, d)
+        entries = Set((r, c) for r in 1:Ferrite.getnrows(sp) for c in Ferrite.eachrow(sp, r))
+        new = Set{Tuple{Int, Int}}()
+        for (r, c) in entries
+            rc, cc = coeffs(r), coeffs(c)
+            rows = rc === nothing ? (skip(r) ? Int[] : [r]) : [r′ for (r′, _) in rc if !skip(r′)]
+            cols = cc === nothing ? (skip(c) ? Int[] : [c]) : [c′ for (c′, _) in cc if !skip(c′)]
+            # Entries between unconstrained dofs are already stored
+            (rc === nothing && cc === nothing) && continue
+            for r′ in rows, c′ in cols
+                push!(new, (r′, c′))
+            end
+        end
+        return union(entries, new)
+    end
+    grid = generate_grid(Quadrilateral, (4, 4))
+    dh = DofHandler(grid)
+    add!(dh, :u, Lagrange{RefQuadrilateral, 2}())
+    close!(dh)
+    ch = ConstraintHandler(dh)
+    add!(ch, PeriodicDirichlet(:u, collect_periodic_facets(grid, "left", "right")))
+    add!(ch, Dirichlet(:u, getfacetset(grid, "bottom"), x -> 0.0))
+    # An affine constraint with multiple masters, one of them prescribed
+    d1, d2, d3 = celldofs(dh, 6)[1:3]
+    bottom_dof = celldofs(dh, 1)[1]
+    add!(ch, AffineConstraint(d1, [d2 => 2.0, d3 => -1.0, bottom_dof => 0.5], 1.0))
+    close!(ch)
+    for keep_constrained in (true, false), P in (SparsityPattern, TestPattern)
+        nd = ndofs(dh)
+        sp = add_cell_entries!(P(nd, nd), dh, ch; keep_constrained)
+        reference = reference_constraint_entries(sp, ch, keep_constrained)
+        add_constraint_entries!(sp, ch; keep_constrained)
+        @test Set((r, c) for r in 1:nd for c in Ferrite.eachrow(sp, r)) == reference
+    end
 end
 
 @testset "SparsityPattern counting build" begin
@@ -400,10 +446,12 @@ end
     # Coupling and keep_constrained are handled during the counting build (masked/filtered
     # candidate enumeration);
     # compare against the generic path for the same arguments.
-    for CT in (Quadrilateral, Tetrahedron)
+    for CT in (Quadrilateral, Tetrahedron), periodic in (false, true)
         dh = fsp_test_create_dh(CT)
         ch = ConstraintHandler(dh)
         add!(ch, Dirichlet(:a, getfacetset(dh.grid, "left"), x -> 0))
+        # Affine constraints with master dofs in other cells (#1470)
+        periodic && add!(ch, PeriodicDirichlet(:b, collect_periodic_facets(dh.grid, "bottom", "top")))
         close!(ch)
         for kwargs in (
                 (; coupling = [true true; false true]),
@@ -413,6 +461,45 @@ end
             )
             sp_fast = add_sparsity_entries!(init_sparsity_pattern(dh), dh, ch; kwargs...)
             sp_gen = fsp_test_build_generic(dh, ch; kwargs...)
+            compare_matrices(allocate_matrix(sp_fast), allocate_matrix(sp_gen))
+            # Same pattern when built from the individual pieces
+            keep_constrained = get(kwargs, :keep_constrained, true)
+            sp_pieces = init_sparsity_pattern(dh)
+            Ferrite.add_diagonal_entries!(sp_pieces)
+            add_cell_entries!(sp_pieces, dh, ch; kwargs...)
+            add_constraint_entries!(sp_pieces, ch; keep_constrained)
+            compare_matrices(allocate_matrix(sp_fast), allocate_matrix(sp_pieces))
+        end
+    end
+    # Algebraic coupling entries are added before the counting build (and merged by it), and
+    # the generic path adds them after the cell entries; both must give the same pattern.
+    let grid = generate_grid(Quadrilateral, (4, 4))
+        dh = DofHandler(grid)
+        add!(dh, :u, Lagrange{RefQuadrilateral, 2}()^2)
+        add!(dh, :p, Lagrange{RefQuadrilateral, 1}())
+        add!(dh, :λ, AlgebraicVariable{Vec{2}}())
+        close!(dh)
+        ch = ConstraintHandler(dh)
+        add!(ch, PeriodicDirichlet(:u, collect_periodic_facets(grid, "left", "right"), [1, 2]))
+        add!(ch, Dirichlet(:p, getfacetset(grid, "bottom"), x -> 0.0))
+        close!(ch)
+        algebraic_couplings = (
+            CellCoupling(1:8; algebraic_coupling = ((:u, :λ), (:λ, :λ))),
+            FacetCoupling(getfacetset(grid, "top"); algebraic_coupling = ((:p, :λ),)),
+        )
+        nd = ndofs(dh)
+        for keep_constrained in (true, false), coupling in (nothing, [true true; false true]), seed in (false, true)
+            # Optionally start from a pattern with an existing entry (merged by the build)
+            function init()
+                sp = SparsityPattern(nd, nd)
+                seed && Ferrite.add_entry!(sp, 1, nd)
+                return sp
+            end
+            sp_fast = add_sparsity_entries!(init(), dh, ch; keep_constrained, coupling, algebraic_couplings)
+            sp_gen = Base.@invoke add_sparsity_entries!(
+                init()::Ferrite.AbstractSparsityPattern, dh::DofHandler, ch::Union{ConstraintHandler, Nothing};
+                keep_constrained, coupling, algebraic_couplings
+            )
             compare_matrices(allocate_matrix(sp_fast), allocate_matrix(sp_gen))
         end
     end
@@ -477,9 +564,10 @@ end
             compare_matrices(allocate_matrix(sp), allocate_matrix(sp_gen))
             @test sum(r -> r.nmax, sp.buffer.indices) == sum(length, Ferrite.eachrow(sp))
         end
-        # Multiple subdofhandlers: the direct interface fill must NOT trigger (the square
-        # coupling masks do not apply to cross-subdofhandler neighbors in the walk) and the
-        # layered path must match the generic one.
+        # Multiple subdofhandlers: the rectangular per-(sdh, sdh) mask expansions make the
+        # interface enumeration exact for cross-subdofhandler neighbors too, so the counting
+        # build inserts the interface entries directly (exact reservation, no slack) and
+        # must match the generic path.
         dh3 = DofHandler(grid)
         sdh_a = SubDofHandler(dh3, Set(1:12))
         add!(sdh_a, :a, DiscontinuousLagrange{RefQuadrilateral, 1}())
@@ -490,6 +578,36 @@ end
             sp = add_sparsity_entries!(init_sparsity_pattern(dh3), dh3; topology = topo, interface_coupling = ic)
             sp_gen = fsp_test_build_generic(dh3; topology = topo, interface_coupling = ic)
             compare_matrices(allocate_matrix(sp), allocate_matrix(sp_gen))
+            @test sum(r -> r.nmax, sp.buffer.indices) == sum(length, Ferrite.eachrow(sp))
+        end
+        # ... also with different fields per subdofhandler and a restricted (asymmetric)
+        # interface_coupling: the cross-sdh masks are rectangular (different local layouts
+        # on the two sides) and the mask is sized by the fields of the full DofHandler.
+        dh4 = DofHandler(grid)
+        sdh_c = SubDofHandler(dh4, Set(1:12))
+        add!(sdh_c, :a, DiscontinuousLagrange{RefQuadrilateral, 1}())
+        add!(sdh_c, :b, DiscontinuousLagrange{RefQuadrilateral, 1}()^2)
+        sdh_d = SubDofHandler(dh4, Set(13:25))
+        add!(sdh_d, :a, DiscontinuousLagrange{RefQuadrilateral, 1}())
+        close!(dh4)
+        for ic in ([true true; false false], [true false; true true], trues(2, 2))
+            sp = add_sparsity_entries!(init_sparsity_pattern(dh4), dh4; topology = topo, interface_coupling = ic)
+            sp_gen = fsp_test_build_generic(dh4; topology = topo, interface_coupling = ic)
+            compare_matrices(allocate_matrix(sp), allocate_matrix(sp_gen))
+            @test sum(r -> r.nmax, sp.buffer.indices) == sum(length, Ferrite.eachrow(sp))
+        end
+        # ... also with cells not covered by any subdofhandler adjacent to covered cells:
+        # an uncovered neighbor has no dofs and contributes no interface entries, but the
+        # covered side's same-side interface block is still added.
+        dh5 = DofHandler(grid)
+        sdh_e = SubDofHandler(dh5, Set(1:12))
+        add!(sdh_e, :a, DiscontinuousLagrange{RefQuadrilateral, 1}())
+        close!(dh5)
+        let ic = trues(1, 1)
+            sp = add_sparsity_entries!(init_sparsity_pattern(dh5), dh5; topology = topo, interface_coupling = ic)
+            sp_gen = fsp_test_build_generic(dh5; topology = topo, interface_coupling = ic)
+            compare_matrices(allocate_matrix(sp), allocate_matrix(sp_gen))
+            @test sum(r -> r.nmax, sp.buffer.indices) == sum(length, Ferrite.eachrow(sp))
         end
     end
     # The counting build also covers pre-populated patterns (existing entries are kept verbatim and
@@ -520,10 +638,45 @@ end
         add!(ch, Dirichlet(:a, getfacetset(dh.grid, "left"), x -> 0.0))
         close!(ch)
         sp_big_kc = add_sparsity_entries!(SparsityPattern(n, n), dh, ch; keep_constrained = false)
-        sp_big_kc_gen = SparsityPattern(n, n)
-        Ferrite.add_entry!(sp_big_kc_gen, 1, 1) # forces the generic branch
-        add_sparsity_entries!(sp_big_kc_gen, dh, ch; keep_constrained = false)
+        sp_big_kc_gen = fsp_test_build_generic(dh, ch; sp = SparsityPattern(n, n), keep_constrained = false)
         compare_matrices(allocate_matrix(sp_big_kc), allocate_matrix(sp_big_kc_gen))
+    end
+    # Multi-chunk builds: enough rows (> 1000, the minimum chunk size) that the chunked
+    # passes and instantiations span several tasks when the test runs with threads. All
+    # combinations must match the generic path exactly, and repeated builds be identical.
+    let
+        grid = generate_grid(Hexahedron, (6, 6, 6))
+        dh = DofHandler(grid)
+        add!(dh, :u, Lagrange{RefHexahedron, 2}())
+        add!(dh, :v, Lagrange{RefHexahedron, 1}()^3)
+        close!(dh)
+        ch = ConstraintHandler(dh)
+        add!(ch, Dirichlet(:u, getfacetset(grid, "left"), x -> 0.0))
+        close!(ch)
+        topo = ExclusiveTopology(grid)
+        for kwargs in (
+                (;),
+                (; coupling = [true true; false true]),
+                (; keep_constrained = false),
+                (; interface_coupling = trues(2, 2), topology = topo),
+                (; coupling = [true true; false true], interface_coupling = [true false; true true], topology = topo, keep_constrained = false),
+            )
+            sp = add_sparsity_entries!(init_sparsity_pattern(dh), dh, ch; kwargs...)
+            sp_gen = fsp_test_build_generic(dh, ch; kwargs...)
+            sp_again = add_sparsity_entries!(init_sparsity_pattern(dh), dh, ch; kwargs...)
+            compare_patterns(sp, sp_gen, sp_again)
+            compare_matrices(allocate_matrix(sp), allocate_matrix(sp_gen))
+            compare_matrices_csr(
+                allocate_matrix(SparseMatrixCSR{1, Float64, Int}, sp),
+                allocate_matrix(SparseMatrixCSR{1, Float64, Int}, sp_gen),
+            )
+        end
+        # Oversized pattern at multi-chunk scale (extra rows are diagonal-only and never
+        # constrained)
+        n = ndofs(dh) + 3
+        sp_big = add_sparsity_entries!(SparsityPattern(n, n), dh, ch; keep_constrained = false)
+        sp_big_gen = fsp_test_build_generic(dh, ch; sp = SparsityPattern(n, n), keep_constrained = false)
+        compare_matrices(allocate_matrix(sp_big), allocate_matrix(sp_big_gen))
     end
     # Test different number types (Int32, Float32)
     for Tv in (Float32, Float64)

@@ -75,6 +75,7 @@ export
     QuadraticHexahedron,
     SerendipityQuadraticHexahedron,
     Wedge,
+    QuadraticWedge,
     Pyramid,
     CellIndex,
     FaceIndex,
@@ -85,6 +86,7 @@ export
     ExclusiveTopology,
     getneighborhood,
     facetskeleton,
+    interfaceskeleton,
     vertex_star_stencils,
     getstencil,
     getcells,
@@ -119,11 +121,20 @@ export
 
     # Grid coloring
     create_coloring,
+    AssemblyConflicts,
     ColoringAlgorithm,
 
     # Dofs
     DofHandler,
     SubDofHandler,
+    AlgebraicVariable,
+    AlgebraicValues,
+    algebraic_dofs,
+    algebraic_value,
+    algebraic_basis_value,
+    CellCoupling,
+    FacetCoupling,
+    AlgebraicCoupling,
     close!,
     ndofs,
     ndofs_per_cell,
@@ -143,6 +154,7 @@ export
     add_sparsity_entries!,
     add_cell_entries!,
     add_interface_entries!,
+    add_coupling_entries!,
     add_constraint_entries!,
     allocate_matrix,
 
@@ -176,6 +188,8 @@ export
     UpdateFlags,
     cellid,
     interfacedofs,
+    interface_dof_range,
+    ndofs_per_interface,
 
     # assembly
     start_assemble,
@@ -199,4 +213,12 @@ export
     evaluate_at_points,
     PointIterator,
     PointLocation,
-    PointValues
+    PointValues,
+
+    # Misc
+    task_local_copy
+
+# Public API that is not exported (the `public` keyword requires Julia 1.11)
+@static if VERSION >= v"1.11.0-DEV.469"
+    eval(Meta.parse("public L2SolverCholesky, L2SolverCG"))
+end

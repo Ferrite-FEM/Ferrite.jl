@@ -3,7 +3,8 @@
 # ![Shows the von Mises stress distribution in a cantilever beam.](plasticity-light.png)
 # ![Shows the von Mises stress distribution in a cantilever beam.](plasticity-dark.png)
 #
-# *Figure 1.* A coarse mesh solution of a cantilever beam subjected to a load
+# [[*Figure 1*](@ref tutorial-plasticity-figure-1)](@id tutorial-plasticity-figure-1):
+# A coarse mesh solution of a cantilever beam subjected to a load
 # causing plastic deformations. The initial yield limit is 200 MPa but due to
 # hardening it increases up to approximately 240 MPa.
 #
@@ -182,12 +183,13 @@ function doassemble!(
     nu = getnbasefunctions(cellvalues)
     re = zeros(nu)     # element residual vector
     ke = zeros(nu, nu) # element tangent matrix
+    ue = zeros(eltype(u), nu) # element solution vector
 
     for (i, cell) in enumerate(CellIterator(dh))
         fill!(ke, 0)
         fill!(re, 0)
         eldofs = celldofs(cell)
-        ue = u[eldofs]
+        ue .= @view u[eldofs]
         state = @view states[:, i]
         state_old = @view states_old[:, i]
         assemble_cell!(ke, re, cell, cellvalues, material, ue, state, state_old)
@@ -375,7 +377,8 @@ plot(
 ylabel!("Traction [Pa]")
 xlabel!("Maximum deflection [m]")
 
-# *Figure 2.* Load-displacement-curve for the beam, showing a clear decrease
+# [[*Figure 2*](@ref tutorial-plasticity-figure-2)](@id tutorial-plasticity-figure-2):
+# Load-displacement-curve for the beam, showing a clear decrease
 # in stiffness as more material starts to yield.
 
 ## test the result                       #src

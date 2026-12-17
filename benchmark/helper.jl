@@ -10,6 +10,14 @@ module FerriteBenchmarkHelpers
 using Ferrite
 using LinearAlgebra: norm
 
+function interface_sweep(iterator)
+    checksum = 0
+    for ic in iterator
+        checksum += cellid(ic.a) + cellid(ic.b)
+    end
+    return checksum
+end
+
 # Coordinates for `n` cells, cycling through the grid if it has fewer.
 function cell_coordinate_batch(grid, n)
     return [getcoordinates(grid, mod1(i, getncells(grid))) for i in 1:n]
@@ -115,6 +123,21 @@ function neighbor_index_sum(top::ExclusiveTopology)
     acc = neighbor_index_sum(top.vertex_vertex_neighbor)
     acc += neighbor_index_sum(top.edge_edge_neighbor)
     acc += neighbor_index_sum(top.face_face_neighbor)
+    return acc
+end
+
+# getneighborhood through the EdgeIndex path for every edge of every cell. For cells with
+# reference dimension 3 only the exclusive edge neighborhood is stored, so the full
+# neighborhood is recomputed for each query.
+function edge_neighborhood_sweep(top, grid)
+    acc = 0
+    for c in 1:getncells(grid)
+        for e in 1:Ferrite.nedges(getcells(grid, c))
+            for n in getneighborhood(top, grid, EdgeIndex(c, e))
+                acc += n[1] + n[2]
+            end
+        end
+    end
     return acc
 end
 
@@ -246,6 +269,30 @@ function elasticity_kernel!(Ke, cv, C)
     return Ke
 end
 
+# The (u, p) Stokes saddle point system. Unlike the single field kernels above this fills all
+# the coupling blocks of the element matrix, which is the shape of problem that a blocked
+# global matrix exists for. `range_u` and `range_p` are the `dof_range`s of the two fields.
+function stokes_kernel!(Ke, cmv, range_u, range_p)
+    fill!(Ke, 0)
+    cvu, cvp = cmv.u, cmv.p
+    for q_point in 1:getnquadpoints(cmv)
+        dΩ = getdetJdV(cmv, q_point)
+        for (i, I) in pairs(range_u)
+            ∇φi = shape_gradient(cvu, q_point, i)
+            divφi = shape_divergence(cvu, q_point, i)
+            for (j, J) in pairs(range_u)
+                Ke[I, J] += (∇φi ⊡ shape_gradient(cvu, q_point, j)) * dΩ
+            end
+            for (j, J) in pairs(range_p)
+                v = -divφi * shape_value(cvp, q_point, j) * dΩ
+                Ke[I, J] += v
+                Ke[J, I] += v
+            end
+        end
+    end
+    return Ke
+end
+
 # The divergence coupling block of a mixed u-p (Stokes-like) formulation, exercising
 # shape_divergence and per-field access into a MultiFieldCellValues.
 function mixed_divergence_kernel!(Ke, cmv)
@@ -355,6 +402,92 @@ function assemble_interfaces!(K, dh, iv, topology)
         assemble!(assembler, interfacedofs(ic), Ki)
     end
     return K
+end
+
+#----------------------------------------------------------------------#
+# Constraints
+#----------------------------------------------------------------------#
+
+# Disjoint chains or rings, with one distinct free master per block when requested.
+# Chains use u_i = u_{i+1} + 1 and end at their free master. Rings use
+# u_i = 0.5 u_{i+1} + u_master + 1 (or omit u_master), including the wraparound.
+# All inputs and outputs have O(n) coefficients, including many independent rings.
+function setup_constraint_graph(n::Int; block_size::Int = n, cyclic::Bool = false, masters::Bool = true)
+    @assert block_size >= 2 && n % block_size == 0
+    @assert cyclic || masters
+    nblocks = n ÷ block_size
+    nmasters = masters ? nblocks : 0
+    dh = DofHandler(generate_grid(Line, (n + nmasters - 1,)))
+    add!(dh, :u, Lagrange{RefLine, 1}())
+    close!(dh)
+    ch = ConstraintHandler(dh)
+    for block in 1:nblocks
+        first_dof = (block - 1) * block_size + 1
+        last_dof = block * block_size
+        master = n + block
+        for i in first_dof:last_dof
+            entries = Pair{Int, Float64}[]
+            if cyclic
+                push!(entries, (i == last_dof ? first_dof : i + 1) => 0.5)
+                masters && push!(entries, master => 1.0)
+            else
+                push!(entries, (i == last_dof ? master : i + 1) => 1.0)
+            end
+            add!(ch, AffineConstraint(i, entries, 1.0))
+        end
+    end
+    return ch
+end
+
+function setup_affine_constraint!(acs::Vector{AffineConstraint}, dofs::Vector{Int}, dofmapping::Dict{Int, Int}, inhomogeneity::Real = 0.0)
+    V = ones(length(dofs))
+    # Pick a dof for master dof and ensure it is not already prescribed
+    # by PBC, otherwise the PBC will be overwritten.
+    constrained_dof = nothing
+    ac_constrained_dofs = [a.constrained_dof for a in acs]
+    periodic_master_dofs = keys(dofmapping)
+    for mdof in dofs
+        if mdof ∉ ac_constrained_dofs && mdof ∉ periodic_master_dofs
+            constrained_dof = mdof
+            break
+        end
+    end
+    @assert !isnothing(constrained_dof)
+    ac = AffineConstraint(
+        constrained_dof,
+        Pair{Int, Float64}[d => -c for (d, c) in zip(dofs, V) if d != constrained_dof],
+        inhomogeneity,
+    )
+    push!(acs, ac)
+    return acs
+end
+
+function setup_tangled_ch(N::Int)
+    dim = 3
+    grid = generate_grid(Hexahedron, ntuple(i -> N, dim))
+    ip = Lagrange{RefHexahedron, 1}()^dim
+    dh = DofHandler(grid)
+    add!(dh, :u, ip)
+    close!(dh)
+
+    ch = ConstraintHandler(dh)
+    Γper = collect_periodic_facets(
+        grid,
+        union(getfacetset(grid, "left"), getfacetset(grid, "front"), getfacetset(grid, "top")),
+        union(getfacetset(grid, "right"), getfacetset(grid, "back"), getfacetset(grid, "bottom"))
+    )
+    pdbc = PeriodicDirichlet(:u, Γper)
+    add!(ch, pdbc)
+    # Generate `dim` AffineConstraints. These mimic mean value constraints.
+    acs = AffineConstraint[]
+    sizehint!(acs, dim)
+    for i in 1:dim
+        setup_affine_constraint!(acs, collect(i:dim:(ndofs(dh) - dim + i)), ch.dofmapping)
+    end
+    for ac in acs
+        add!(ch, ac)
+    end
+    return ch
 end
 
 end # module FerriteBenchmarkHelpers
