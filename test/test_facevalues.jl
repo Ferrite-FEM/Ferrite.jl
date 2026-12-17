@@ -2,6 +2,18 @@
 using LinearAlgebra
 include(joinpath(@__DIR__, "test_utils.jl"))
 
+# Test that all values in the struct are equal,
+# but that bits-types are not aliased to eachother.
+function test_equal_but_unaliased(a::T, b::T) where {T}
+    for fname in fieldnames(T)
+        a_val = getfield(a, fname)
+        b_val = getfield(b, fname)
+        isbits(a_val) || @test a_val !== b_val
+        @test a_val == b_val
+    end
+    return
+end
+
 @testset "FacetValues" begin
     for (scalar_interpol, quad_rule) in (
             (Lagrange{RefLine, 1}(), FacetQuadratureRule{RefLine}(2)),
@@ -150,35 +162,6 @@ include(joinpath(@__DIR__, "test_utils.jl"))
                 # end
 
             end
-
-            @testset "copy(::FacetValues)" begin
-                fvc = copy(fv)
-                @test typeof(fv) == typeof(fvc)
-
-                # Test that all mutable types in FunctionValues and GeometryMapping have been copied
-                for key in (:fun_values, :geo_mapping)
-                    for i in eachindex(getfield(fv, key))
-                        val = getfield(fv, key)[i]
-                        valc = getfield(fvc, key)[i]
-                        for fname in fieldnames(typeof(val))
-                            v = getfield(val, fname)
-                            vc = getfield(valc, fname)
-                            isbits(v) || @test v !== vc
-                            @test v == vc
-                        end
-                    end
-                end
-                # Test that fqr, detJdV, and normals, are copied as expected.
-                # Note that qr remain aliased, as defined by `copy(qr)=qr`, see quadrature.jl.
-                for fname in (:fqr, :detJdV, :normals)
-                    v = getfield(fv, fname)
-                    vc = getfield(fvc, fname)
-                    if fname !== :fqr # Test unaliased
-                        @test v !== vc
-                    end
-                    @test v == vc
-                end
-            end
         end
     end
 
@@ -193,16 +176,228 @@ include(joinpath(@__DIR__, "test_utils.jl"))
         # Just smoke test to make sure show doesn't error.
         fv = FacetValues(FacetQuadratureRule{RefQuadrilateral}(2), Lagrange{RefQuadrilateral, 2}())
         showstring = sprint(show, MIME"text/plain"(), fv)
-        @test startswith(showstring, "FacetValues(scalar, rdim=2, sdim=2): 2 quadrature points per face")
+        @test startswith(showstring, "FacetValues(scalar, rdim=2, sdim=2): 2 quadrature points per facet")
         @test contains(showstring, "Function interpolation: Lagrange{RefQuadrilateral, 2}()")
         @test contains(showstring, "Geometric interpolation: Lagrange{RefQuadrilateral, 1}()^2")
-        fv2 = copy(fv)
+        fv2 = task_local_copy(fv)
         push!(Ferrite.getweights(fv2.fqr.facet_rules[1]), 1)
         showstring = sprint(show, MIME"text/plain"(), fv2)
-        @test startswith(showstring, "FacetValues(scalar, rdim=2, sdim=2): (3, 2, 2, 2) quadrature points on each face")
+        @test startswith(showstring, "FacetValues(scalar, rdim=2, sdim=2): (3, 2, 2, 2) quadrature points on each facet")
+    end
+
+    @testset "Multi-field FacetValues" begin
+        # Test that multi-field FacetValues give the same output as single-field FacetValues,
+        # as that output is thoroughly tested above
+        ipu = Lagrange{RefQuadrilateral, 2}()^2
+        ipp = Lagrange{RefQuadrilateral, 1}()
+        ipT = ipp
+
+        fqr = FacetQuadratureRule{RefQuadrilateral}(2)
+        fvu = FacetValues(fqr, ipu)
+        fvp = FacetValues(fqr, ipp)
+        fmv = FacetValues(fqr, (u = ipu, p = ipp, T = ipT))
+
+        @test fmv isa Ferrite.MultiFieldFacetValues
+        @test !(fvu isa Ferrite.MultiFieldFacetValues)
+        @test typeof(FacetValues(fqr, (u = ipu, p = ipp, T = ipT))) === typeof(fmv)
+        @test propertynames(fmv) == (:u, :p, :T)
+
+        @test fmv.p === fmv.T # Correct aliasing for identical interpolations
+        @test fmv.u !== fmv.p
+        @test Ferrite.geometric_interpolation(fmv) == Ferrite.geometric_interpolation(fvu)
+        @test Ferrite.function_interpolation(fmv.u) == ipu
+        @test Ferrite.function_interpolation(fmv.p) == ipp
+
+        # Test type-stable access by hard-coded key (relies on constant propagation)
+        _getufield(x) = x.u
+        @inferred _getufield(fmv)
+
+        ref_coords = Ferrite.reference_coordinates(Ferrite.geometric_interpolation(fmv))
+        x = map(xref -> xref + rand(typeof(xref)) / 5, ref_coords) # Random perturbation
+        ue = rand(getnbasefunctions(fmv.u))
+        for facet_nr in 1:Ferrite.nfacets(fmv)
+            reinit!.((fvu, fvp, fmv), (x,), facet_nr)
+            @test fmv.p === fmv.T # Aliasing holds for each facet
+            @test getnquadpoints(fmv) == getnquadpoints(fvu)
+            for q_point in 1:getnquadpoints(fmv)
+                @test getdetJdV(fmv, q_point) ≈ getdetJdV(fvu, q_point)
+                @test getnormal(fmv, q_point) ≈ getnormal(fvu, q_point)
+                @test spatial_coordinate(fmv, q_point, x) ≈ spatial_coordinate(fvu, q_point, x)
+                for i in 1:getnbasefunctions(fmv.u)
+                    @test shape_value(fmv.u, q_point, i) ≈ shape_value(fvu, q_point, i)
+                    @test shape_gradient(fmv.u, q_point, i) ≈ shape_gradient(fvu, q_point, i)
+                end
+                for i in 1:getnbasefunctions(fmv.p)
+                    @test shape_value(fmv.p, q_point, i) ≈ shape_value(fvp, q_point, i)
+                    @test shape_gradient(fmv.p, q_point, i) ≈ shape_gradient(fvp, q_point, i)
+                end
+                @test function_value(fmv.u, q_point, ue) ≈ function_value(fvu, q_point, ue)
+            end
+        end
+
+        @testset "task_local_copy(::MultiFieldFacetValues)" begin
+            fmv_copy = @inferred task_local_copy(fmv)
+            @test typeof(fmv_copy) === typeof(fmv)
+            @test fmv_copy.p === fmv_copy.T # Aliasing preserved
+            @test Ferrite.getcurrentfacet(fmv_copy) == Ferrite.getcurrentfacet(fmv)
+            @test getfield(fmv_copy, :fqr) !== getfield(fmv, :fqr)
+            for (qr, qr_copy) in zip(getfield(fmv, :fqr).facet_rules, getfield(fmv_copy, :fqr).facet_rules)
+                @test Ferrite.getpoints(qr_copy) !== Ferrite.getpoints(qr)
+                @test Ferrite.getpoints(qr_copy) == Ferrite.getpoints(qr)
+                @test Ferrite.getweights(qr_copy) !== Ferrite.getweights(qr)
+                @test Ferrite.getweights(qr_copy) == Ferrite.getweights(qr)
+            end
+            for name in (:detJdV, :normals)
+                @test getfield(fmv_copy, name) !== getfield(fmv, name)
+                @test getfield(fmv_copy, name) == getfield(fmv, name)
+            end
+            for i in eachindex(getfield(fmv, :fun_values))
+                for (v, vc) in zip(getfield(fmv, :fun_values)[i], getfield(fmv_copy, :fun_values)[i])
+                    test_equal_but_unaliased(v, vc)
+                end
+            end
+        end
+
+        @testset "Error paths specific to multi-field FacetValues" begin
+            @test_throws ArgumentError getnbasefunctions(fmv)
+            @test_throws "getnbasefunctions" getnbasefunctions(fmv)
+            for f in (shape_value, shape_gradient, shape_symmetric_gradient, shape_divergence)
+                @test_throws ArgumentError f(fmv, 1, 1)
+                @test_throws "$(nameof(f))" f(fmv, 1, 1)
+            end
+            for f in (function_value, function_gradient, function_symmetric_gradient, function_divergence)
+                @test_throws ArgumentError f(fmv, 1, ue)
+                @test_throws "$(nameof(f))" f(fmv, 1, ue)
+            end
+        end
+
+        @testset "show" begin
+            showstring = sprint(show, MIME"text/plain"(), fmv)
+            @test startswith(showstring, "FacetValues with 2 quadrature points per facet")
+            @test contains(showstring, "u: Lagrange{RefQuadrilateral, 2}()^2")
+            @test contains(showstring, "p: Lagrange{RefQuadrilateral, 1}()")
+        end
     end
 
 end # of testset
+
+# Normals of an embedded surface element: unit vectors, tangent to the surface and pointing
+# out of the element, independently of the orientation of the element.
+function test_embedded_facet_normals(fv, ip, fqr, x)
+    xc = sum(x) / length(x)
+    for facet in 1:nfacets(getrefshape(ip))
+        reinit!(fv, x, facet)
+        for (qp, ξ) in pairs(Ferrite.getpoints(fqr, facet))
+            J = Ferrite.calculate_mapping(ip, ξ, x, Val(1)).J
+            surface_normal = Vec{3}(J[:, 1]) × Vec{3}(J[:, 2])
+            n = getnormal(fv, qp)
+            @test norm(n) ≈ 1
+            @test abs(n ⋅ surface_normal) < 1.0e-12 * norm(surface_normal)
+            @test n ⋅ (spatial_coordinate(fv, qp, x) - xc) > 0
+        end
+    end
+    return
+end
+
+@testset "EmbeddedQuadrilateralFacetValues" begin
+    ip = Lagrange{RefQuadrilateral, 2}()
+    ip_geo = Lagrange{RefQuadrilateral, 2}()^3
+    fqr = FacetQuadratureRule{RefQuadrilateral}(4)
+    fv = FacetValues(fqr, ip, ip_geo)
+    ref_coords = Ferrite.reference_coordinates(ip)
+    coords = [
+        Vec(ξ[1], ξ[2], 0.2 * ξ[1]^2 + 0.1 * ξ[2]^2 + 0.15 * ξ[1] * ξ[2])
+            for ξ in ref_coords
+    ]
+
+    for facet in 1:4
+        reinit!(fv, coords, facet)
+        for (qp, ξfacet) in enumerate(Ferrite.getpoints(fqr, facet))
+            ξ, η = ξfacet
+            a₁ = Vec(1.0, 0.0, 0.4 * ξ + 0.15 * η)
+            a₂ = Vec(0.0, 1.0, 0.2 * η + 0.15 * ξ)
+            weighted_tangent = if facet == 1
+                a₁
+            elseif facet == 2
+                a₂
+            elseif facet == 3
+                -a₁
+            else
+                -a₂
+            end
+
+            @test getdetJdV(fv, qp) ≈ norm(weighted_tangent) * Ferrite.getweights(fqr, facet)[qp] atol = 1.0e-10
+        end
+    end
+    test_embedded_facet_normals(fv, ip, fqr, coords)
+    # Mirrored element, i.e. with reversed orientation
+    test_embedded_facet_normals(fv, ip, fqr, [Vec(x[2], x[1], x[3]) for x in coords])
+
+    # Test unknown facet error path as its not yet tested in "test_quadrules.jl"
+    J = MixedTensor2{3, 2}((1.0, 0.0, 0.0, 0.0, 1.0, 0.0))
+    for facet in (0, 5)
+        @test_throws ArgumentError("unknown facet number") Ferrite.weighted_normal(J, RefQuadrilateral, facet)
+    end
+end
+
+@testset "EmbeddedTriangleFacetValues" begin
+    ip = Lagrange{RefTriangle, 2}()
+    ip_geo = Lagrange{RefTriangle, 2}()^3
+    fqr = FacetQuadratureRule{RefTriangle}(4)
+    fv = FacetValues(fqr, ip, ip_geo)
+    ref_coords = Ferrite.reference_coordinates(ip)
+    coords = [
+        Vec(ξ[1], ξ[2], 0.2 * ξ[1]^2 + 0.1 * ξ[2]^2 + 0.15 * ξ[1] * ξ[2])
+            for ξ in ref_coords
+    ]
+
+    for facet in 1:3
+        reinit!(fv, coords, facet)
+        for (qp, ξfacet) in enumerate(Ferrite.getpoints(fqr, facet))
+            ξ, η = ξfacet
+            a₁ = Vec(1.0, 0.0, 0.4 * ξ + 0.15 * η)
+            a₂ = Vec(0.0, 1.0, 0.2 * η + 0.15 * ξ)
+            weighted_tangent = if facet == 1
+                a₂ - a₁
+            elseif facet == 2
+                -a₂
+            else
+                a₁
+            end
+
+            @test getdetJdV(fv, qp) ≈ norm(weighted_tangent) * Ferrite.getweights(fqr, facet)[qp] atol = 1.0e-10
+        end
+    end
+    test_embedded_facet_normals(fv, ip, fqr, coords)
+    # Mirrored element, i.e. with reversed orientation
+    test_embedded_facet_normals(fv, ip, fqr, [Vec(x[2], x[1], x[3]) for x in coords])
+
+    # Test unknown facet error path as its not yet tested in "test_quadrules.jl"
+    J = MixedTensor2{3, 2}((1.0, 0.0, 0.0, 0.0, 1.0, 0.0))
+    for facet in (0, 4)
+        @test_throws ArgumentError("unknown facet number") Ferrite.weighted_normal(J, RefTriangle, facet)
+    end
+end
+
+@testset "Embedded flat surface FacetValues (RefShape = $RefShape)" for RefShape in (RefTriangle, RefQuadrilateral)
+    # A flat element rotated into 3D gives the rotated normals and the same detJdV as in 2D
+    ip = Lagrange{RefShape, 2}()
+    fqr = FacetQuadratureRule{RefShape}(3)
+    fv2 = FacetValues(fqr, ip, ip^2)
+    fv3 = FacetValues(fqr, ip, ip^3)
+    x2 = [Vec{2}((ξ[1], ξ[2])) + 0.1 * rand(Vec{2}) for ξ in Ferrite.reference_coordinates(ip)]
+    Q = Tensor{2, 3}(Matrix(qr(randn(3, 3)).Q))
+    x3 = [Q ⋅ Vec{3}((x[1], x[2], 0.0)) for x in x2]
+    for facet in 1:nfacets(RefShape)
+        reinit!(fv2, x2, facet)
+        reinit!(fv3, x3, facet)
+        for qp in 1:getnquadpoints(fv2)
+            n2 = getnormal(fv2, qp)
+            @test getnormal(fv3, qp) ≈ Q ⋅ Vec{3}((n2[1], n2[2], 0.0))
+            @test getdetJdV(fv3, qp) ≈ getdetJdV(fv2, qp)
+        end
+    end
+end
 
 @testset "EmbeddedLineFacetValues" begin
 

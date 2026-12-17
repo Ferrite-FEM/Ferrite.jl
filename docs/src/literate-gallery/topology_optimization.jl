@@ -5,7 +5,8 @@
 # ![](topology_optimization-light.webp)
 # ![](topology_optimization-dark.webp)
 #
-# *Figure 1*: Evolution of the material density during topology optimization of the
+# [[*Figure 1*](@ref tutorial-topology-optimization-figure-1)](@id tutorial-topology-optimization-figure-1):
+# Evolution of the material density during topology optimization of the
 # bending beam for a fixed total mass.
 #
 #-
@@ -324,13 +325,14 @@ function doassemble!(cellvalues::CellValues, facetvalues::FacetValues, K::Sparse
 
     re = zeros(nu) # local residual vector
     Ke = zeros(nu, nu) # local stiffness matrix
+    ue = zeros(eltype(u), nu) # local solution vector
 
     for (element, state) in zip(CellIterator(dh), states)
         fill!(Ke, 0)
         fill!(re, 0)
 
         eldofs = celldofs(element)
-        ue = u[eldofs]
+        ue .= @view u[eldofs]
 
         elmt!(Ke, re, element, cellvalues, facetvalues, grid, mp, ue, state)
         assemble!(assembler, celldofs(element), Ke, re)
@@ -542,12 +544,13 @@ end
 topopt(0.03, 0.5, 60, "topopt_frames"; output = true); #src iteration series for the docs animation (docs/screenshots.py)
 
 # We observe, that the stiffness for the lower value of $ra$ is higher,
-# but also requires more iterations until convergence and finer structures to be manufactured, as can be seen in Figure 2:
+# but also requires more iterations until convergence and finer structures to be manufactured, as can be seen in [Figure 2](@ref tutorial-topology-optimization-figure-2):
 #
 # ![](topology_optimization_result-light.png)
 # ![](topology_optimization_result-dark.png)
 #
-# *Figure 2*: Optimization results of the bending beam for smaller (left) and larger (right) value of the regularization parameter $\beta$.
+# [[*Figure 2*](@ref tutorial-topology-optimization-figure-2)](@id tutorial-topology-optimization-figure-2):
+# Optimization results of the bending beam for smaller (left) and larger (right) value of the regularization parameter $\beta$.
 #
 # To prove mesh independence, the user could vary the mesh resolution and compare the results.
 

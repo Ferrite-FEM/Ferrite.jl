@@ -1,7 +1,49 @@
 # Imports for parallel (isolated) test execution:
 include(joinpath(@__DIR__, "test_utils.jl"))
+using Ferrite: InterfaceFunctionValues
+
+@testset "interface iteration with abstract cell storage" begin
+    function interface_facets(iterator)
+        result = Tuple{FacetIndex, FacetIndex}[]
+        for ic in iterator
+            push!(result, (FacetIndex(cellid(ic.a), ic.a.current_facet_id), FacetIndex(cellid(ic.b), ic.b.current_facet_id)))
+        end
+        return result
+    end
+    grid = generate_grid(Quadrilateral, (4, 3))
+    abstract_grid = Grid(Ferrite.AbstractCell[grid.cells...], grid.nodes)
+    expected = interface_facets(InterfaceIterator(grid))
+    @test length(expected) == 17
+    iterator = InterfaceIterator(abstract_grid)
+    @test interface_facets(iterator) == expected
+    @test interface_facets(iterator) == expected # Iteration can be restarted.
+    @test isempty(interface_facets(InterfaceIterator(generate_grid(Quadrilateral, (1, 1)))))
+
+    # Caching must retain the error for mixed reference dimensions.
+    mixed = Grid(Ferrite.AbstractCell[grid.cells[1], Line((1, 2))], grid.nodes)
+    @test_throws ArgumentError InterfaceIterator(mixed)
+end
 
 @testset "InterfaceValues" begin
+    @testset "construction from one FacetValues" begin
+        grid = generate_grid(Quadrilateral, (2, 1))
+        fv = FacetValues(FacetQuadratureRule{RefQuadrilateral}(2), Lagrange{RefQuadrilateral, 1}())
+        iv = InterfaceValues(fv)
+        @test iv.here === fv
+        @test iv.there !== fv
+        ic = first(InterfaceIterator(grid))
+        reinit!(iv, ic)
+        coords_here, coords_there = getcoordinates(ic)
+        for qp in 1:getnquadpoints(iv)
+            @test spatial_coordinate(iv.here, qp, coords_here) ≈ spatial_coordinate(iv.there, qp, coords_there)
+            @test getnormal(iv.here, qp) ≈ -getnormal(iv.there, qp)
+        end
+        # Reinitializing one side must leave the other side's cached data intact.
+        normals_there = copy(iv.there.normals)
+        reinit!(fv, coords_here, 1)
+        @test iv.there.normals == normals_there
+    end
+
     function test_interfacevalues(grid::Ferrite.AbstractGrid, iv::InterfaceValues; tol = 0)
         ip_here = Ferrite.function_interpolation(iv.here)
         ip_there = Ferrite.function_interpolation(iv.there)
@@ -296,27 +338,9 @@ include(joinpath(@__DIR__, "test_utils.jl"))
         add!(dh, :_p, ip_p)
         close!(dh)
         ic = first(InterfaceIterator(dh))
-        @test dof_range(ic, :p) == (9:12, 25:28)
-    end
-    # Test copy
-    iv = InterfaceValues(FacetQuadratureRule{RefQuadrilateral}(2), DiscontinuousLagrange{RefQuadrilateral, 1}())
-    ivc = copy(iv)
-    @test typeof(iv) == typeof(ivc)
-    for fname in fieldnames(typeof(iv))
-        v = getfield(iv, fname)
-        vc = getfield(ivc, fname)
-        if hasmethod(pointer, Tuple{typeof(v)})
-            @test pointer(v) != pointer(vc)
-        end
-        v isa FacetValues && continue
-        for fname in fieldnames(typeof(vc))
-            v2 = getfield(v, fname)
-            vc2 = getfield(vc, fname)
-            if hasmethod(pointer, Tuple{typeof(v2)})
-                @test pointer(v2) != pointer(vc2)
-            end
-            @test v2 == vc2
-        end
+        r = interface_dof_range(ic, :p)
+        @test r.here == 9:12
+        @test r.there == 25:28
     end
     @testset "undefined transformation matrix error path" begin
         it = Ferrite.InterfaceOrientationInfo{DummyRefShapes.RefDodecahedron, DummyRefShapes.RefDodecahedron}(false, 0, 0, 1, 1)
@@ -351,7 +375,7 @@ include(joinpath(@__DIR__, "test_utils.jl"))
         grid = generate_grid(Quadrilateral, (2, 2))
         ip = Lagrange{RefQuadrilateral, 1}()
         iv = InterfaceValues(FacetQuadratureRule{RefQuadrilateral}(2), ip)
-        test_conforming_equivalence(grid, iv, copy(iv))
+        test_conforming_equivalence(grid, iv, task_local_copy(iv))
         # ... including a rotated/flipped hexahedron pair (cf. the "Unordered nodes 3D" testset)
         hexnodes = [
             Node((-1.0, 0.0, 0.0)), Node((0.0, 0.0, 0.0)), Node((1.0, 0.0, 0.0)),
@@ -362,9 +386,9 @@ include(joinpath(@__DIR__, "test_utils.jl"))
         hexgrid = Grid([Hexahedron((1, 2, 5, 4, 7, 8, 11, 10)), Hexahedron((5, 6, 12, 11, 2, 3, 9, 8))], hexnodes)
         ip3 = Lagrange{RefHexahedron, 1}()
         iv3 = InterfaceValues(FacetQuadratureRule{RefHexahedron}(2), ip3)
-        test_conforming_equivalence(hexgrid, iv3, copy(iv3))
+        test_conforming_equivalence(hexgrid, iv3, task_local_copy(iv3))
         hexgrid2 = generate_grid(Hexahedron, (2, 2, 2))
-        test_conforming_equivalence(hexgrid2, iv3, copy(iv3))
+        test_conforming_equivalence(hexgrid2, iv3, task_local_copy(iv3))
 
         # Hand-built 2D hanging-node interface: coarse cell 1 next to two fine cells.
         #   4-------3
@@ -480,4 +504,103 @@ end # of testset
     forest = ForestBWG(grid, 3)
     Ferrite.AMR.refine_octant!(forest.cells[1], forest.cells[1].leaves[1])
     check_interfacevalues(forest, RefHexahedron)
+end
+
+@testset "InterfaceValues with multiple fields" begin
+    grid = generate_grid(Quadrilateral, (2, 2))
+    fqr = FacetQuadratureRule{RefQuadrilateral}(2)
+    ipu = Lagrange{RefQuadrilateral, 2}()^2
+    ipp = Lagrange{RefQuadrilateral, 1}()
+    iv = InterfaceValues(FacetValues(fqr, (u = ipu, p = ipp, T = ipp)))
+    ivu = InterfaceValues(fqr, ipu)
+    ivp = InterfaceValues(fqr, ipp)
+    for ic in InterfaceIterator(grid)
+        reinit!.((iv, ivu, ivp), (ic,))
+        coords_here, coords_there = getcoordinates(ic)
+        for qp in 1:getnquadpoints(iv)
+            @test spatial_coordinate(iv.here, qp, coords_here) ≈ spatial_coordinate(iv.there, qp, coords_there)
+            @test getnormal(iv.here, qp) ≈ -getnormal(iv.there, qp)
+            for side in (:here, :there)
+                fv = getproperty(iv, side)
+                @test fv.p === fv.T
+                for (values, reference) in ((fv.u, getproperty(ivu, side)), (fv.p, getproperty(ivp, side)))
+                    for i in 1:getnbasefunctions(values)
+                        @test shape_value(values, qp, i) ≈ shape_value(reference, qp, i)
+                        @test shape_gradient(values, qp, i) ≈ shape_gradient(reference, qp, i)
+                    end
+                end
+            end
+        end
+    end
+end
+
+@testset "InterfaceValues: evaluation for one field of multiple fields" begin
+    grid = generate_grid(Quadrilateral, (3, 2))
+    fqr = FacetQuadratureRule{RefQuadrilateral}(2)
+    ipu = DiscontinuousLagrange{RefQuadrilateral, 2}()^2
+    ipp = DiscontinuousLagrange{RefQuadrilateral, 1}()
+    dh = DofHandler(grid)
+    add!(dh, :u, ipu)
+    add!(dh, :p, ipp)
+    close!(dh)
+    a = rand(ndofs(dh))
+    # Constructed directly with a NamedTuple, and from multi-field FacetValues
+    for iv in (InterfaceValues(fqr, (u = ipu, p = ipp)), InterfaceValues(FacetValues(fqr, (u = ipu, p = ipp))))
+        @test propertynames(iv) == (:here, :there, :u, :p)
+        @test iv.here isa FacetValues
+        @test @inferred((iv -> iv.u)(iv)) isa InterfaceFunctionValues
+        ivs = (u = InterfaceValues(fqr, ipu), p = InterfaceValues(fqr, ipp))
+        for ic in InterfaceIterator(dh)
+            reinit!(iv, ic)
+            reinit!(ivs.u, ic)
+            reinit!(ivs.p, ic)
+            ae = a[interfacedofs(ic)]
+            for field in (:u, :p)
+                ivf = getproperty(iv, field)
+                ref = ivs[field]
+                r = interface_dof_range(ic, field)
+                @test getnbasefunctions(ivf) == getnbasefunctions(ref) == length(r)
+                for qp in 1:getnquadpoints(iv)
+                    @test getdetJdV(iv, qp) ≈ getdetJdV(ref, qp)
+                    @test getnormal(iv, qp) ≈ getnormal(ref, qp)
+                    for i in 1:getnbasefunctions(ivf)
+                        for here in (true, false)
+                            @test shape_value(ivf, qp, i; here) ≈ shape_value(ref, qp, i; here)
+                            @test shape_gradient(ivf, qp, i; here) ≈ shape_gradient(ref, qp, i; here)
+                        end
+                        @test shape_value_average(ivf, qp, i) ≈ shape_value_average(ref, qp, i)
+                        @test shape_value_jump(ivf, qp, i) ≈ shape_value_jump(ref, qp, i)
+                        @test shape_gradient_average(ivf, qp, i) ≈ shape_gradient_average(ref, qp, i)
+                        @test shape_gradient_jump(ivf, qp, i) ≈ shape_gradient_jump(ref, qp, i)
+                    end
+                    # With the stacked dof values of all fields and the field's dof range,
+                    # compared to the single-field values with only the field's dof values
+                    for here in (true, false)
+                        @test function_value(ivf, qp, ae, r; here) ≈ function_value(ref, qp, ae[r]; here)
+                        @test function_gradient(ivf, qp, ae, r; here) ≈ function_gradient(ref, qp, ae[r]; here)
+                    end
+                    @test function_value_average(ivf, qp, ae, r) ≈ function_value_average(ref, qp, ae[r])
+                    @test function_value_jump(ivf, qp, ae, r) ≈ function_value_jump(ref, qp, ae[r])
+                    @test function_gradient_average(ivf, qp, ae, r) ≈ function_gradient_average(ref, qp, ae[r])
+                    @test function_gradient_jump(ivf, qp, ae, r) ≈ function_gradient_jump(ref, qp, ae[r])
+                    @test function_value_jump(ivf, qp, ae[r]) ≈ function_value_jump(ref, qp, ae[r])
+                end
+            end
+        end
+        # The evaluation methods should be called on the values of a specific field
+        ic = first(InterfaceIterator(dh))
+        ae = a[interfacedofs(ic)]
+        r = interface_dof_range(ic, :u)
+        @test_throws ArgumentError getnbasefunctions(iv)
+        @test_throws ArgumentError shape_value(iv, 1, 1; here = true)
+        @test_throws ArgumentError shape_value_jump(iv, 1, 1)
+        @test_throws ArgumentError function_value(iv, 1, ae; here = true)
+        @test_throws ArgumentError function_value(iv, 1, ae, r; here = true)
+        @test_throws ArgumentError function_gradient_average(iv, 1, ae)
+        @test_throws ArgumentError function_value_jump(iv, 1, ae, r)
+    end
+    # The fields must be the same on both sides, and `here` and `there` are reserved
+    @test_throws ArgumentError InterfaceValues(FacetValues(fqr, (u = ipu, p = ipp)), FacetValues(fqr, (u = ipu, q = ipp)))
+    @test_throws ArgumentError InterfaceValues(FacetValues(fqr, (u = ipu, p = ipp)), FacetValues(fqr, ipu))
+    @test_throws ArgumentError InterfaceValues(fqr, (here = ipu, p = ipp))
 end

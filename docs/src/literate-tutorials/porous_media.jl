@@ -1,4 +1,4 @@
-# # Porous media
+# # [Porous media](@id tutorial-porous-media)
 
 # Porous media is a two-phase material, consisting of solid parts and a liquid occupying
 # the pores in between.
@@ -10,10 +10,16 @@
 # In the porous media, denoted the matrix, we have both the displacement field,
 # `:u`, as well as the liquid pressure, `:p`, as unknown. The simulation results,
 # the vertical strain (defined on the whole domain) and the liquid pressure (only
-# defined in the porous matrix), are shown below
+# defined in the porous matrix), are shown in [Figure 1](@ref tutorial-porous-media-figure-1).
 #
 # ![Vertical strain (left) and pressure (right) evolution.](porous_media-light.webp)
 # ![Vertical strain (left) and pressure (right) evolution.](porous_media-dark.webp)
+#
+# [[*Figure 1*](@ref tutorial-porous-media-figure-1)](@id tutorial-porous-media-figure-1):
+# Vertical strain ``\epsilon_{22}`` (left) and
+# liquid pressure ``p`` (right) over time as the top surface is compressed. The strain is
+# defined on the whole domain, whereas the pressure only exists in the porous matrix; the
+# impermeable solid aggregates are shown in gray.
 #
 # ## Theory of porous media
 # The strong forms are given as
@@ -54,11 +60,11 @@
 # &= \int_\Gamma \boldsymbol{\delta u} \cdot \boldsymbol{t} \mathrm{d} \Gamma \\
 # \int_\Omega \left[\delta p \left[\alpha \dot{\boldsymbol{u}} \cdot \boldsymbol{\nabla} + \beta \dot{p}\right] +
 # \boldsymbol{\nabla}(\delta p) \cdot [k \boldsymbol{\nabla}(p)]\right] \mathrm{d}\Omega
-# &= \int_\Gamma \delta p w_\mathrm{n} \mathrm{d} \Gamma
+# &= -\int_\Gamma \delta p w_\mathrm{n} \mathrm{d} \Gamma
 # \end{aligned}
 # ```
 # where ``\boldsymbol{t}=\boldsymbol{n}\cdot\boldsymbol{\sigma}`` is the traction and
-# ``w_\mathrm{n} = \boldsymbol{n}\cdot\boldsymbol{w}`` is the normal flux.
+# ``w_\mathrm{n} = \boldsymbol{n}\cdot\boldsymbol{w}`` is the outward normal flux.
 #
 # ### Finite element form
 # Discretizing in space using finite elements, we obtain the vector equation
@@ -73,7 +79,7 @@
 # - [\boldsymbol{\delta N}^\mathrm{u}_i \cdot \boldsymbol{\nabla}] \alpha p \mathrm{d}\Omega
 # &= \int_\Gamma \boldsymbol{\delta N}^\mathrm{u}_i \cdot \boldsymbol{t} \mathrm{d} \Gamma \\
 # f_i^\mathrm{int,p} &= \int_\Omega \delta N_i^\mathrm{p} [\alpha [\dot{\boldsymbol{u}}\cdot\boldsymbol{\nabla}]  + \beta\dot{p}] + \boldsymbol{\nabla}(\delta N_i^\mathrm{p}) \cdot [k \boldsymbol{\nabla}(p)] \mathrm{d}\Omega
-# &= \int_\Gamma \delta N_i^\mathrm{p} w_\mathrm{n} \mathrm{d} \Gamma
+# &= -\int_\Gamma \delta N_i^\mathrm{p} w_\mathrm{n} \mathrm{d} \Gamma
 # \end{aligned}
 # ```
 # Approximating the time-derivatives, ``\dot{\boldsymbol{u}}\approx \left[\boldsymbol{u}-{}^n\boldsymbol{u}\right]/\Delta t``
@@ -150,7 +156,7 @@ PoroElastic(; elastic, k, ϕ, α, β) = PoroElastic(elastic, k, ϕ, α, β);
 # The element routine requires a few more inputs since we have two fields, as well
 # as the dependence on the rates of the displacements and pressure.
 # Again, we dispatch on the material type.
-function element_routine!(Ke, re, m::PoroElastic, cv::MultiFieldCellValues, a, a_old, Δt, sdh)
+function element_routine!(Ke, re, m::PoroElastic, cv::CellValues, a, a_old, Δt, sdh)
     dr_u = dof_range(sdh, :u)
     dr_p = dof_range(sdh, :p)
 
@@ -289,8 +295,8 @@ function setup_problem(; t_rise = 0.1, u_max = -0.1)
     ## CellValues
     cvu_quad = CellValues(qr_quad, ipu_quad)
     cvu_tri = CellValues(qr_tri, ipu_tri)
-    cmv_quad = MultiFieldCellValues(qr_quad, (u = ipu_quad, p = ipp_quad))
-    cmv_tri = MultiFieldCellValues(qr_tri, (u = ipu_tri, p = ipp_tri))
+    cmv_quad = CellValues(qr_quad, (u = ipu_quad, p = ipp_quad))
+    cmv_tri = CellValues(qr_tri, (u = ipu_tri, p = ipp_tri))
 
     ## Setup the DofHandler
     dh = DofHandler(grid)

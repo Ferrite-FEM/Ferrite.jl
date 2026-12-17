@@ -3,7 +3,8 @@
 # ![](incompressible_elasticity-light.png)
 # ![](incompressible_elasticity-dark.png)
 #
-# *Figure 1*: von Mises stress on the deformed Cook's membrane.
+# [[*Figure 1*](@ref tutorial-incompressible-elasticity-figure-1)](@id tutorial-incompressible-elasticity-figure-1):
+# von Mises stress on the deformed Cook's membrane.
 #
 #-
 #md # !!! tip
@@ -171,17 +172,17 @@ function create_cook_grid(nx, ny)
     return grid
 end;
 
-# Next we define a function to set up our `MultiFieldCellValues` and `FacetValues`.
-# For this coupled problem, using `MultiFieldCellValues` allows us to use the same
-# quadrature rule and geometric interpolation for both the `:u` and `:p`
+# Next we define a function to set up our `CellValues` and `FacetValues`.
+# For this coupled problem, using a single `CellValues` for both fields allows us to use
+# the same quadrature rule and geometric interpolation for the `:u` and `:p`
 # fields, which is more efficient and convenient.
 function create_values(interpolation_u, interpolation_p)
     ## Quadrature rules
     qr = QuadratureRule{RefTriangle}(3)
     facet_qr = FacetQuadratureRule{RefTriangle}(3)
 
-    ## MultiFieldCellValues, for both fields
-    cellvalues = MultiFieldCellValues(qr, (u = interpolation_u, p = interpolation_p))
+    ## CellValues for both fields
+    cellvalues = CellValues(qr, (u = interpolation_u, p = interpolation_p))
 
     ## FacetValues (only for the displacement, u)
     facetvalues_u = FacetValues(facet_qr, interpolation_u)
@@ -223,7 +224,7 @@ end
 
 # Next, we assemble the stiffness matrix and load vector.
 function doassemble(
-        cellvalues::MultiFieldCellValues, facetvalues_u::FacetValues,
+        cellvalues::CellValues, facetvalues_u::FacetValues,
         grid::Grid, dh::DofHandler, mp::LinearElasticity
     )
     K = allocate_matrix(dh)
@@ -345,7 +346,7 @@ end;
 # this formulation. Therefore we expand the strain to a 3D tensor, and then compute the (3D)
 # stress tensor.
 
-function compute_stresses(cellvalues::MultiFieldCellValues, dh::DofHandler, mp::LinearElasticity, a::Vector)
+function compute_stresses(cellvalues::CellValues, dh::DofHandler, mp::LinearElasticity, a::Vector)
     ae = zeros(ndofs_per_cell(dh)) # local solution vector
     u_range = dof_range(dh, :u)    # local range of dofs corresponding to u
     p_range = dof_range(dh, :p)    # local range of dofs corresponding to p
@@ -447,13 +448,15 @@ u2 = solve(0.5, quadratic_u, linear_p);
 
 # ## Results
 #
-# The two solutions are compared in Figure 2, where the computed pressure field is
+# The two solutions are compared in
+# [Figure 2](@ref tutorial-incompressible-elasticity-figure-2), where the computed pressure field is
 # plotted on the deformed geometry.
 #
 # ![](incompressible_elasticity_pressure-light.png)
 # ![](incompressible_elasticity_pressure-dark.png)
 #
-# *Figure 2*: Pressure field for the linear/linear element (left) and the
+# [[*Figure 2*](@ref tutorial-incompressible-elasticity-figure-2)](@id tutorial-incompressible-elasticity-figure-2):
+# Pressure field for the linear/linear element (left) and the
 # quadratic/linear element (right). The color scale is fitted to the range of the
 # quadratic/linear solution.
 #
@@ -468,8 +471,9 @@ u2 = solve(0.5, quadratic_u, linear_p);
 # the displacement field, and therefore the deformed shape, looks reasonable also for the
 # linear/linear element, but since the stress depends on the pressure (recall
 # ``\boldsymbol{\sigma} = 2G\, \boldsymbol{\varepsilon}^\mathrm{dev} - p\,
-# \boldsymbol{I}``) the stress output from the unstable element is useless. Figure 1 at
-# the top of this page shows the von Mises stress from the stable quadratic/linear
+# \boldsymbol{I}``) the stress output from the unstable element is useless.
+# [Figure 1](@ref tutorial-incompressible-elasticity-figure-1) at the top of this page
+# shows the von Mises stress from the stable quadratic/linear
 # solution.
 
 ## test the result                 #src

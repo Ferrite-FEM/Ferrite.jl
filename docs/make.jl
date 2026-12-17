@@ -38,12 +38,15 @@ bibtex_plugin = CitationBibliography(
     style = :numeric
 )
 
+codeblocks_plugin = CodeBlocks(
+    line_counter = :named,
+)
+
 # Build documentation.
 @timeit dto "makedocs" makedocs(
     format = Documenter.HTML(
         assets = [
             "assets/custom.css",
-            "assets/citations.css",
             "assets/favicon.ico",
         ],
         canonical = "https://ferrite-fem.github.io/Ferrite.jl/stable",
@@ -66,6 +69,7 @@ bibtex_plugin = CitationBibliography(
             "tutorials/plasticity.md",
             "tutorials/transient_heat_equation.md",
             "tutorials/computational_homogenization.md",
+            "tutorials/stress_driven_homogenization.md",
             "tutorials/stokes-flow.md",
             "tutorials/porous_media.md",
             "tutorials/ns_vs_diffeq.md",
@@ -81,6 +85,7 @@ bibtex_plugin = CitationBibliography(
             "topics/reference_shapes.md",
             "topics/FEValues.md",
             "topics/degrees_of_freedom.md",
+            "topics/algebraic_variables.md",
             "topics/sparse_matrix.md",
             "topics/assembly.md",
             "topics/boundary_conditions.md",
@@ -123,14 +128,15 @@ bibtex_plugin = CitationBibliography(
     ],
     plugins = [
         bibtex_plugin,
-        CodeBlocks(),
+        codeblocks_plugin,
     ]
 )
 
-# Make sure there are no generated VTK files left around from the build.
-@timeit dto "remove vtk files" cd(joinpath(@__DIR__, "build", "tutorials")) do
-    foreach(readdir()) do file
-        any(ext -> endswith(file, ext), (".vtu", ".pvd", ".vtkhdf")) && rm(file)
+# Make sure there are no generated VTK files left around from the build (they are large and
+# would otherwise be deployed with every version and preview).
+@timeit dto "remove vtk files" for (root, _, files) in walkdir(joinpath(@__DIR__, "build"))
+    for file in files
+        any(ext -> endswith(file, ext), (".vtu", ".pvd", ".vtkhdf")) && rm(joinpath(root, file))
     end
 end
 
@@ -154,6 +160,9 @@ if !(liveserver || dependabot)
     @timeit dto "deploydocs" deploydocs(
         repo = "github.com/Ferrite-FEM/Ferrite.jl.git",
         push_preview = true,
+        # Amend the previous commit instead of stacking a new one (pushed with --force-with-lease)
+        # so that old builds and previews do not accumulate in the gh-pages history.
+        forcepush = true,
         versions = [
             "stable" => "v^",
             "v#.#",
