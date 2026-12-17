@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    topology is still recommended for performance reasons, in particular since one is
    typically needed for `InterfaceIterator` in the assembly loop anyway. Calls that pass
    both keyword arguments behave exactly as before. ([#1468])
+ - The warning about adding a `Dirichlet` constraint to a nodeset with sub-/super-parametric
+   approximations is now only shown once per session instead of for every constraint.
+   ([#1487])
 
 ### Added
  - `ExclusiveTopology` now supports grids with mixed reference dimensions (e.g. a 3D grid
@@ -1407,3 +1410,4 @@ poking into Ferrite internals:
 [#1452]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1452
 [#1474]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1474
 [#1475]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1475
+[#1487]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1487
