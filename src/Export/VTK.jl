@@ -401,11 +401,18 @@ function write_constraints(vtk, ch::ConstraintHandler)
         for dbc in ch.dbcs
             dbc.field_name != field && continue
             if eltype(dbc.facets) <: BoundaryIndex
-                functype = boundaryfunction(eltype(dbc.facets))
+                # Mark every node of the entity, including edge/face interior nodes
+                # of higher-order cells: `boundaryfunction` only returns the corner
+                # nodes, so use the geometric interpolation's entity dof indices
+                # (as in `write_facetset`) and map them through the cell's nodes.
+                entitydofs = eltype(dbc.facets) <: FacetIndex ? facetdof_indices :
+                    boundarydof_indices(eltype(dbc.facets))
                 for (cellidx, facetidx) in dbc.facets
-                    for facetnode in functype(getcells(get_grid(ch.dh), cellidx))[facetidx]
+                    cell = getcells(get_grid(ch.dh), cellidx)
+                    for facetnode in entitydofs(geometric_interpolation(cell))[facetidx]
+                        nodeid = get_node_ids(cell)[facetnode]
                         for component in dbc.components
-                            data[component, facetnode] = 1
+                            data[component, nodeid] = 1
                         end
                     end
                 end

@@ -141,6 +141,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixes
 
+ - `Ferrite.write_constraints` now marks every node on a constrained facet, including
+   edge/face interior nodes of higher-order cells, instead of only the facet corners.
+   ([#192])
  - Untangle the tangled `AffineConstraints` in `close!` ([#1327])
  - Untangling of `AffineConstraint`s in `close!` no longer scales quadratically with the
    number of tangled constraints (substitution in topological order instead of a global
@@ -1667,3 +1670,4 @@ poking into Ferrite internals:
 [#1469]: https://github.com/Ferrite-FEM/Ferrite.jl/pull/1469
 [#1472]: https://github.com/Ferrite-FEM/Ferrite.jl/pull/1472
 [#1561]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1561
+[#192]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/192

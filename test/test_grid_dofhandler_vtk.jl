@@ -96,14 +96,10 @@ include("vtk_test_utils.jl")
         displacement = [l ? Vec{dim}(d -> d) : -2x for (x, l) in zip(xs, on_left)]
         @test data.point_data["temperature"] ≈ temperature
         @test data.point_data["displacement"] ≈ vtk_values(displacement)
-        # write_constraints only marks the vertices of the constrained facets
-        is_vertex = falses(getnnodes(grid))
-        for cell in getcells(grid)
-            is_vertex[collect(Ferrite.vertices(cell))] .= true
-        end
-        @test data.point_data["temperature_bc"] == (on_left .| on_right) .& is_vertex
-        left_vertices = on_left .& is_vertex
-        @test data.point_data["displacement_bc"] == (dim == 1 ? left_vertices : repeat(left_vertices', dim))
+        # write_constraints marks every node on the constrained facets, including
+        # edge/face interior nodes of higher-order cells (#192)
+        @test data.point_data["temperature_bc"] == (on_left .| on_right)
+        @test data.point_data["displacement_bc"] == (dim == 1 ? on_left : repeat(on_left', dim))
 
         minv, maxv = Ferrite.bounding_box(grid)
         @test minv ≈ 2left
