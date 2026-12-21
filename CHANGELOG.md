@@ -162,6 +162,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    interpolations on prisms and pyramids now has enough points to make the mass matrix
    positive definite. Previously, `close!` could throw a `PosDefException` for e.g.
    `Wedge` grids. ([#1554])
+ - The warning about adding a `Dirichlet` constraint to a nodeset with sub-/super-parametric
+   approximations is now only shown once per session instead of for every constraint.
+   ([#1487])
 
 ### Performance
 
@@ -1646,6 +1649,7 @@ poking into Ferrite internals:
 [#1470]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1470
 [#1474]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1474
 [#1475]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1475
+[#1487]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1487
 [#1481]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1481
 [#1522]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1522
 [#1523]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1523
