@@ -181,6 +181,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    memory. ([#1107], [#1549])
  - `project` with an `L2Projector` is faster (2–5× for typical meshes) and allocates
    much less memory. ([#1553])
+ - `reinit!` of `InterfaceValues` no longer evaluates the interpolations for each interface
+   if the interface is conforming and both sides use the same, symmetric, quadrature rule.
+   The precomputed reference values are reordered instead, which makes `reinit!` roughly
+   twice as fast for e.g. quadrilaterals and hexahedra. ([#1562])
 
 ### Documentation
 
@@ -1671,3 +1675,4 @@ poking into Ferrite internals:
 [#1469]: https://github.com/Ferrite-FEM/Ferrite.jl/pull/1469
 [#1472]: https://github.com/Ferrite-FEM/Ferrite.jl/pull/1472
 [#1561]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1561
+[#1562]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1562
