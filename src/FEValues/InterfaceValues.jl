@@ -73,13 +73,38 @@ avg_∇p = function_gradient_average(iv.p, q_point, ue, interface_dof_range(ic, 
 """
 InterfaceValues
 
-struct InterfaceValues{FVA <: FacetValues, FVB <: FacetValues} <: AbstractValues
+"""
+    InterfaceReferenceValues(here::FacetValues, there::FacetValues)
+
+Read-only reference shape values for the "there" side of an `InterfaceValues`.
+
+For a conforming interface the quadrature points of the "here" facet, mapped to the "there"
+facet, are a permutation of the quadrature points of the "there" facet if both sides use the
+same quadrature rule and the rule is invariant under the symmetries of the facet. There are
+only a few relative orientations (2 for lines, 6 for triangles, 8 for quadrilaterals), so the
+permutations are computed here once for each pair of facets and orientation, and `reinit!`
+only has to reorder the reference values, instead of evaluating the interpolations in the
+mapped points.
+
+* `points[facet_there]` are the quadrature points
+* `values[facet_there]` are the reference values of the geometric interpolation followed by
+  those of the function interpolations
+* `permutations[:, orientation, facet_here, facet_there]` is the permutation, see
+  `orientation_index`. The first entry is 0 if the mapped points are not a
+  permutation, in which case the interpolations have to be evaluated in the mapped points.
+"""
+struct InterfaceReferenceValues{P, V}
+    points::P
+    values::V
+    permutations::Array{Int, 4}
+end
+
+struct InterfaceValues{FVA <: FacetValues, FVB <: FacetValues, RV <: Union{InterfaceReferenceValues, Nothing}} <: AbstractValues
     here::FVA
     there::FVB
-    function InterfaceValues{FVA, FVB}(here::FVA, there::FVB) where {FVA, FVB}
-        # TODO: check that fields don't alias
-        check_interface_fields(here, there)
-        return new{FVA, FVB}(here, there)
+    reference_values::RV
+    function InterfaceValues(here::FVA, there::FVB, reference_values::RV) where {FVA <: FacetValues, FVB <: FacetValues, RV}
+        return new{FVA, FVB, RV}(here, there, reference_values)
     end
 end
 
@@ -138,7 +163,7 @@ function InterfaceValues(
     # FacetValues constructor enforces that refshape matches for all arguments
     here = FacetValues(qr_here, ip_here, ipg_here)
     there = FacetValues(qr_there, ip_there, ipg_there)
-    return InterfaceValues{typeof(here), typeof(there)}(here, there)
+    return InterfaceValues(here, there)
 end
 
 # Same on both sides, default geometric mapping
@@ -158,11 +183,16 @@ function InterfaceValues(
     )
 end
 # From FacetValue(s)
-InterfaceValues(facetvalues_here::FVA, facetvalues_there::FVB = deepcopy(facetvalues_here)) where {FVA <: FacetValues, FVB <: FacetValues} =
-    InterfaceValues{FVA, FVB}(facetvalues_here, facetvalues_there)
+function InterfaceValues(facetvalues_here::FacetValues, facetvalues_there::FacetValues = deepcopy(facetvalues_here))
+    # TODO: check that fields don't alias
+    check_interface_fields(facetvalues_here, facetvalues_there)
+    reference_values = InterfaceReferenceValues(facetvalues_here, facetvalues_there)
+    return InterfaceValues(facetvalues_here, facetvalues_there, reference_values)
+end
 
 function task_local_copy(iv::InterfaceValues)
-    return InterfaceValues(task_local_copy(iv.here), task_local_copy(iv.there))
+    # The reference values are read-only and can be shared between tasks
+    return InterfaceValues(task_local_copy(iv.here), task_local_copy(iv.there), getfield(iv, :reference_values))
 end
 
 function getnbasefunctions(iv::InterfaceShapeValues)
@@ -228,17 +258,18 @@ function reinit!(
 
     # reinit! the here side as normal
     reinit!(iv.here, cell_here, coords_here, facet_here)
-    # Transform the quadrature points from the here side to the there side
+    # Update the reference values on the there side to the quadrature points of the here side
     set_current_facet!(iv.there, facet_there) # Includes boundscheck
-    quad_points_a = getpoints(getfield(iv.here, :fqr), facet_here)
-    quad_points_b = getpoints(getfield(iv.there, :fqr), facet_there)
-    transform_interface_points!(quad_points_b, quad_points_a, interface_transformation)
-    # TODO: This is the bottleneck, cache it?
-    @assert length(quad_points_a) <= length(quad_points_b)
+    if !permute_reference_values!(iv.there, getfield(iv, :reference_values), interface_transformation)
+        quad_points_a = getpoints(getfield(iv.here, :fqr), facet_here)
+        quad_points_b = getpoints(getfield(iv.there, :fqr), facet_there)
+        transform_interface_points!(quad_points_b, quad_points_a, interface_transformation)
+        @assert length(quad_points_a) <= length(quad_points_b)
 
-    # Re-evaluate shape functions in the transformed quadrature points
-    foreach(fun_values -> precompute_values!(fun_values, quad_points_b), get_fun_values(iv.there))
-    precompute_values!(get_geo_mapping(iv.there), quad_points_b)
+        # Re-evaluate shape functions in the transformed quadrature points
+        foreach(fun_values -> precompute_values!(fun_values, quad_points_b), get_fun_values(iv.there))
+        precompute_values!(get_geo_mapping(iv.there), quad_points_b)
+    end
 
     # reinit! the "there" side
     reinit!(iv.there, cell_there, coords_there, facet_there)
@@ -745,6 +776,140 @@ function transform_interface_points!(dst::AbstractVector{Vec{2, Float64}}, point
         dst[idx] = facet_to_element_transformation(face_point, RefShapeB, facet_b)
     end
     return nothing
+end
+
+"""
+    orientation_index(interface_transformation::InterfaceOrientationInfo, nvertices::Int)
+
+Return an index in `1:2nvertices` for the relative orientation of two facets with `nvertices`
+vertices. Orientations with the same index result in the same transformation.
+"""
+function orientation_index(interface_transformation::InterfaceOrientationInfo, nvertices::Int)
+    (; flipped, shift_index, lowest_node_shift_index) = interface_transformation
+    nvertices == 2 && return flipped ? 2 : 1
+    # With the rotation R(i) by i vertices and the reflection F, the transformation of a
+    # flipped facet is R(l) ⋅ F ⋅ R(s - l) = F ⋅ R(s - 2l)
+    return flipped ? nvertices + mod(shift_index - 2 * lowest_node_shift_index, nvertices) + 1 : mod(shift_index, nvertices) + 1
+end
+
+# Orientation info with `orientation_index(info, nvertices) == index`
+function orientation_from_index(::Type{RefShapeA}, ::Type{RefShapeB}, index::Int, nvertices::Int, facet_a::Int, facet_b::Int) where {RefShapeA, RefShapeB}
+    flipped = index > nvertices || (nvertices == 2 && index == 2)
+    shift_index = nvertices == 2 ? 0 : mod(index - 1, nvertices)
+    return InterfaceOrientationInfo{RefShapeA, RefShapeB}(flipped, shift_index, 0, facet_a, facet_b)
+end
+
+function InterfaceReferenceValues(here::FacetValues, there::FacetValues)
+    fqr_here = getfield(here, :fqr)
+    fqr_there = getfield(there, :fqr)
+    # The mapping of the points is only implemented for these points
+    (_has_transformable_points(fqr_here) && _has_transformable_points(fqr_there)) || return nothing
+    return _interface_reference_values(fqr_here, fqr_there, there)
+end
+
+_has_transformable_points(fqr::FacetQuadratureRule{<:AbstractRefShape{rdim}}) where {rdim} =
+    rdim in (2, 3) && eltype(getpoints(fqr, 1)) === Vec{rdim, Float64}
+
+function _interface_reference_values(
+        fqr_here::FacetQuadratureRule{RefShapeA}, fqr_there::FacetQuadratureRule{RefShapeB}, there::FacetValues
+    ) where {RefShapeA, RefShapeB}
+    points = map(qr -> copy(getpoints(qr)), fqr_there.facet_rules)
+    values = map(getfield(there, :geo_mapping), getfield(there, :fun_values), points) do geo_mapping, fun_values, x
+        return map((geo_mapping, fun_values...)) do v
+            v = task_local_copy(v)
+            precompute_values!(v, x)
+            return get_reference_values(v)
+        end
+    end
+
+    facets_here = reference_facets(RefShapeA)
+    facets_there = reference_facets(RefShapeB)
+    nqp = maximum(length, points)
+    norientations = 2 * maximum(length, facets_there)
+    permutations = zeros(Int, nqp, norientations, length(facets_here), length(facets_there))
+    mapped_points = similar(first(points), nqp)
+    # The permutations are typically the same for all pairs of facets, so try the last one first
+    guesses = ones(Int, nqp, norientations)
+    for facet_there in eachindex(facets_there), facet_here in eachindex(facets_here)
+        nvertices = length(facets_there[facet_there])
+        length(facets_here[facet_here]) == nvertices || continue
+        nvertices in 2:4 || continue
+        points_here = getpoints(fqr_here, facet_here)
+        points_there = points[facet_there]
+        length(points_here) == length(points_there) || continue
+        for orientation in 1:(nvertices == 2 ? 2 : 2nvertices)
+            info = orientation_from_index(RefShapeA, RefShapeB, orientation, nvertices, facet_here, facet_there)
+            transform_interface_points!(mapped_points, points_here, info)
+            permutation = @view permutations[:, orientation, facet_here, facet_there]
+            for q_point in eachindex(points_here)
+                # Only allow for round-off, to not lose any accuracy compared to evaluating
+                # the interpolations in the mapped points. Some tabulated rules for triangles
+                # are only symmetric up to 1.5e-14, and don't pass this check.
+                is_match(x) = norm(x - mapped_points[q_point]) < 5.0e-15
+                i = guesses[q_point, orientation]
+                if !(checkbounds(Bool, points_there, i) && is_match(points_there[i]))
+                    i = findfirst(is_match, points_there)
+                end
+                if i === nothing
+                    fill!(permutation, 0)
+                    break
+                end
+                permutation[q_point] = guesses[q_point, orientation] = i
+            end
+        end
+    end
+    return InterfaceReferenceValues(points, values, permutations)
+end
+
+get_reference_values(gm::GeometryMapping) = (gm.M, gm.dMdξ, gm.d2Mdξ2)
+get_reference_values(fv::FunctionValues) = (fv.Nξ, fv.dNdξ, fv.d2Ndξ2)
+
+"""
+    permute_reference_values!(there::FacetValues, reference_values, interface_transformation)
+
+Update the reference values, and the quadrature points, for the current facet of `there` to
+the points given by `interface_transformation` by permuting `reference_values`. Return `false`
+without modifying `there` if this is not possible.
+"""
+permute_reference_values!(::FacetValues, _, _) = false
+
+function permute_reference_values!(
+        there::FacetValues, reference_values::InterfaceReferenceValues,
+        interface_transformation::InterfaceOrientationInfo{<:Any, RefShapeB}
+    ) where {RefShapeB}
+    (; facet_a, facet_b) = interface_transformation
+    orientation = orientation_index(interface_transformation, length(reference_facets(RefShapeB)[facet_b]))
+    permutation = @view reference_values.permutations[:, orientation, facet_a, facet_b]
+    first(permutation) == 0 && return false
+
+    src_points = reference_values.points[facet_b]
+    dst_points = getpoints(getfield(there, :fqr), facet_b)
+    @boundscheck length(dst_points) == length(src_points) || throw(DimensionMismatch("the number of quadrature points has changed"))
+    @inbounds for q_point in eachindex(dst_points)
+        dst_points[q_point] = src_points[permutation[q_point]]
+    end
+    # `map` since `foreach` with multiple tuples is not type stable
+    map((get_geo_mapping(there), get_fun_values(there)...), reference_values.values[facet_b]) do dst, src
+        map((d, s) -> permute_columns!(d, s, permutation), get_reference_values(dst), src)
+        return nothing
+    end
+    return true
+end
+
+permute_columns!(::Nothing, ::Nothing, _) = nothing
+function permute_columns!(dst::AbstractMatrix, src::AbstractMatrix, permutation)
+    @boundscheck begin
+        size(dst) == size(src) || throw(DimensionMismatch("size(dst) = $(size(dst)) != size(src) = $(size(src))"))
+        checkbounds(permutation, axes(dst, 2))
+    end
+    # The entries of the permutation are valid column numbers by construction
+    @inbounds for j in axes(dst, 2)
+        k = permutation[j]
+        for i in axes(dst, 1)
+            dst[i, j] = src[i, k]
+        end
+    end
+    return
 end
 
 @doc raw"""

@@ -78,7 +78,12 @@ end
     equivalent_but_distinct(fv, task_local_copy(fv))
     # InterfaceValues
     iv = InterfaceValues(fqr, ip)
-    equivalent_but_distinct(iv, task_local_copy(iv))
+    let tl = @inferred task_local_copy(iv)
+        equivalent_but_distinct(iv.here, tl.here)
+        equivalent_but_distinct(iv.there, tl.there)
+        # The reference values are read-only and shared
+        @test tl.reference_values === iv.reference_values
+    end
     # CSCAssembler, SymmetricCSCAssembler, CSRAssembler (with and without atomics)
     let K = sprand(10, 10, 0.5), f = rand(10)
         for atomic in (false, true), assembler in (

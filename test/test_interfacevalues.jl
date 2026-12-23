@@ -331,7 +331,9 @@ end
         ip_p = DiscontinuousLagrange{RefQuadrilateral, 1}()
         qr_facet = FacetQuadratureRule{RefQuadrilateral}(2)
         iv = InterfaceValues(qr_facet, ip_p)
-        @test iv == InterfaceValues(iv.here, iv.there)
+        iv2 = InterfaceValues(iv.here, iv.there)
+        @test iv2.here === iv.here
+        @test iv2.there === iv.there
         dh = DofHandler(grid)
         add!(dh, :u, ip_u)
         add!(dh, :p, ip_p)
@@ -603,4 +605,127 @@ end
     @test_throws ArgumentError InterfaceValues(FacetValues(fqr, (u = ipu, p = ipp)), FacetValues(fqr, (u = ipu, q = ipp)))
     @test_throws ArgumentError InterfaceValues(FacetValues(fqr, (u = ipu, p = ipp)), FacetValues(fqr, ipu))
     @test_throws ArgumentError InterfaceValues(fqr, (here = ipu, p = ipp))
+end
+
+@testset "InterfaceValues: permuted reference values" begin
+    # InterfaceValues which always evaluates the interpolations in the mapped points
+    without_reference_values(iv) = InterfaceValues(task_local_copy(iv.here), task_local_copy(iv.there), nothing)
+    isapprox_or_nothing(a, b) = isapprox(a, b; atol = 1.0e-10)
+    isapprox_or_nothing(::Nothing, ::Nothing) = true
+    function same_values(a::FacetValues, b::FacetValues)
+        return all(zip(Ferrite.get_fun_values(a), Ferrite.get_fun_values(b))) do (va, vb)
+            all(f -> isapprox_or_nothing(getfield(va, f), getfield(vb, f)), (:Nx, :Nξ, :dNdx, :dNdξ, :d2Ndx2, :d2Ndξ2))
+        end &&
+            all(f -> isapprox_or_nothing(getfield(Ferrite.get_geo_mapping(a), f), getfield(Ferrite.get_geo_mapping(b), f)), (:M, :dMdξ, :d2Mdξ2)) &&
+            Ferrite.getpoints(getfield(a, :fqr), Ferrite.getcurrentfacet(a)) ≈ Ferrite.getpoints(getfield(b, :fqr), Ferrite.getcurrentfacet(b))
+    end
+
+    @testset "all orientations, $RefShape, order $order" for RefShape in (
+                RefTriangle, RefQuadrilateral, RefTetrahedron, RefHexahedron, RefPrism, RefPyramid,
+            ), order in (1, 2, 6, 8)
+        iv = InterfaceValues(FacetQuadratureRule{RefShape}(order), Lagrange{RefShape, 1}())
+        iv_ref = without_reference_values(iv)
+        reffacets = Ferrite.reference_facets(RefShape)
+        all_permuted = true
+        all_equal = true
+        for facet_a in eachindex(reffacets), facet_b in eachindex(reffacets)
+            n = length(reffacets[facet_a])
+            length(reffacets[facet_b]) == n || continue
+            # Shifts of the lowest vertex for side a and b
+            shifts = n == 2 ? (0:0) : (0:(n - 1))
+            for flipped in (false, true), shift_a in shifts, shift_b in shifts
+                info = Ferrite.InterfaceOrientationInfo{RefShape, RefShape}(flipped, shift_b - shift_a, shift_b, facet_a, facet_b)
+                for x in (iv, iv_ref)
+                    Ferrite.set_current_facet!(x.there, facet_b)
+                end
+                if !Ferrite.permute_reference_values!(iv.there, iv.reference_values, info)
+                    all_permuted = false
+                    continue
+                end
+                points = Ferrite.getpoints(iv_ref.there.fqr, facet_b)
+                Ferrite.transform_interface_points!(points, Ferrite.getpoints(iv_ref.here.fqr, facet_a), info)
+                foreach(v -> Ferrite.precompute_values!(v, points), Ferrite.get_fun_values(iv_ref.there))
+                Ferrite.precompute_values!(Ferrite.get_geo_mapping(iv_ref.there), points)
+                all_equal &= Ferrite.getpoints(iv.there.fqr, facet_b) ≈ points
+                all_equal &= iv.there.fun_values[facet_b][1].Nξ ≈ iv_ref.there.fun_values[facet_b][1].Nξ
+                all_equal &= iv.there.fun_values[facet_b][1].dNdξ ≈ iv_ref.there.fun_values[facet_b][1].dNdξ
+                all_equal &= iv.there.geo_mapping[facet_b].M ≈ iv_ref.there.geo_mapping[facet_b].M
+                all_equal &= iv.there.geo_mapping[facet_b].dMdξ ≈ iv_ref.there.geo_mapping[facet_b].dMdξ
+            end
+        end
+        # The rules for triangles of these orders are not symmetric to machine precision
+        @test all_permuted == (order == 6 || RefShape in (RefTriangle, RefQuadrilateral, RefHexahedron))
+        @test all_equal
+    end
+
+    # Shuffle the node numbers to get other orientations than from the grid generator
+    function renumbered_grid(C, n)
+        grid = generate_grid(C, n)
+        N = getnnodes(grid)
+        p = [mod(7 * i, N) + 1 for i in 1:N]
+        @assert isperm(p)
+        nodes = similar(grid.nodes)
+        nodes[p] = grid.nodes
+        return Grid([C(map(i -> p[i], c.nodes)) for c in grid.cells], nodes)
+    end
+    function test_same_as_evaluated(grid, iv, iv_ref = without_reference_values(iv))
+        ok = true
+        for ic in InterfaceIterator(grid)
+            reinit!(iv, ic)
+            reinit!(iv_ref, ic)
+            ok &= same_values(iv.there, iv_ref.there)
+            ok &= all(f -> getfield(iv.there, f) ≈ getfield(iv_ref.there, f), (:detJdV, :normals))
+        end
+        return @test ok
+    end
+    grid_tri = renumbered_grid(Triangle, (3, 3))
+    grid_hex = renumbered_grid(Hexahedron, (2, 3, 2))
+    fqr_tri = FacetQuadratureRule{RefTriangle}(3)
+    fqr_hex = FacetQuadratureRule{RefHexahedron}(3)
+    # Vector valued, hessians, non-identity mapping, and multiple fields
+    for iv in (
+            InterfaceValues(fqr_tri, Lagrange{RefTriangle, 2}()^2),
+            InterfaceValues(FacetValues(fqr_tri, Lagrange{RefTriangle, 2}(); update_hessians = true)),
+            InterfaceValues(fqr_tri, Nedelec{RefTriangle, 1}(), Lagrange{RefTriangle, 1}()),
+            InterfaceValues(fqr_tri, (u = Lagrange{RefTriangle, 2}()^2, p = Lagrange{RefTriangle, 1}())),
+        )
+        @test getfield(iv, :reference_values) !== nothing
+        test_same_as_evaluated(grid_tri, iv)
+    end
+    test_same_as_evaluated(grid_hex, InterfaceValues(fqr_hex, Lagrange{RefHexahedron, 2}()))
+    # Different interpolations on the two sides
+    test_same_as_evaluated(grid_hex, InterfaceValues(fqr_hex, Lagrange{RefHexahedron, 1}(), deepcopy(fqr_hex), Lagrange{RefHexahedron, 2}()))
+
+    @testset "fallback to evaluation" begin
+        # Different rules on the two sides, with the same number of points
+        ip = Lagrange{RefTriangle, 2}()
+        iv = InterfaceValues(FacetQuadratureRule{RefTriangle}(:legendre, 3), ip, FacetQuadratureRule{RefTriangle}(:lobatto, 3), ip)
+        @test getnquadpoints(iv.here) == getnquadpoints(iv.there)
+        @test all(iszero, iv.reference_values.permutations)
+        test_same_as_evaluated(grid_tri, iv)
+        # Rule which is not symmetric: only orientations that preserve the points can be permuted
+        rule = QuadratureRule{RefLine}([0.5, 1.5], [Vec((-0.7,)), Vec((0.2,))])
+        fqr = Ferrite.create_facet_quad_rule(RefTriangle, rule.weights, rule.points)
+        iv = InterfaceValues(fqr, ip)
+        @test !iszero(iv.reference_values.permutations[1, 1, 1, 1])
+        @test iszero(iv.reference_values.permutations[:, 2, :, :])
+        test_same_as_evaluated(grid_tri, iv)
+
+        # Values are correct also after evaluating in the points of a non-matching interface
+        iv = InterfaceValues(FacetQuadratureRule{RefQuadrilateral}(2), Lagrange{RefQuadrilateral, 2}())
+        iv_ref = without_reference_values(iv)
+        grid = generate_grid(Quadrilateral, (2, 1))
+        ic = first(InterfaceIterator(grid))
+        reinit!(iv, ic)
+        Nx = copy(iv.there.fun_values[4][1].Nx)
+        ca, cb = getcells(grid, 1), getcells(grid, 2)
+        M = Tensor{2, 2}((0.5, 0.0, 0.5, 1.0))
+        trans = Ferrite.AffineInterfaceTransformation{RefQuadrilateral, RefQuadrilateral, typeof(M)}(M, 2, 4)
+        reinit!(iv, ca, getcoordinates(grid, 1), 2, cb, getcoordinates(grid, 2), 4, trans)
+        @test !(iv.there.fun_values[4][1].Nx ≈ Nx)
+        # New values created in this state can not permute the points
+        iv_new = InterfaceValues(iv.here, deepcopy(iv.there))
+        test_same_as_evaluated(grid, iv, iv_ref)
+        test_same_as_evaluated(grid, iv_new, iv_ref)
+    end
 end
