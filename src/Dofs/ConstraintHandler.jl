@@ -303,6 +303,10 @@ function _condense_rhs!(f::AbstractVector, ch::ConstraintHandler)
                 f[d] += f[pdof] * v
             end
         end
+    end
+    # Zero the prescribed dofs last since a master dof can also be prescribed (by e.g. a
+    # Dirichlet condition). It is never an affinely constrained dof after `close!`.
+    @inbounds for pdof in ch.prescribed_dofs
         f[pdof] = 0
     end
     return f
