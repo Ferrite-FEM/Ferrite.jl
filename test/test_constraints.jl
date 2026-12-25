@@ -1701,6 +1701,46 @@ end # testset
 
 end # testset
 
+@testset "_condense_rhs! with prescribed master dofs" begin
+    function test_condense_rhs(ch)
+        f = rand(ndofs(ch.dh))
+        fc = Ferrite._condense_rhs!(copy(f), ch)
+        C, _ = Ferrite.create_constraint_matrix(ch)
+        @test fc[ch.free_dofs] ≈ C' * f
+        @test all(iszero, fc[ch.prescribed_dofs])
+        return
+    end
+
+    # Hanging nodes with masters on the Dirichlet boundary, #1436
+    forest = ForestBWG(generate_grid(Quadrilateral, (4, 4)), 5)
+    refine!(forest, [1, 2, 5])
+    balanceforest!(forest)
+    grid = creategrid(forest)
+    dh = close!(add!(DofHandler(grid), :u, Lagrange{RefQuadrilateral, 1}()))
+    ch = ConstraintHandler(dh)
+    add!(ch, Dirichlet(:u, getfacetset(grid, "bottom"), Returns(0.0)))
+    add!(ch, ConformityConstraint(:u))
+    close!(ch)
+    # Make sure that some master dof is prescribed
+    @test any(c -> c !== nothing && any(((d, _),) -> haskey(ch.dofmapping, d), c), ch.dofcoefficients)
+    test_condense_rhs(ch)
+
+    # Chain of affine constraints ending in a Dirichlet dof, added in different orders
+    dh = close!(add!(DofHandler(generate_grid(Line, (9,))), :u, Lagrange{RefLine, 1}()))
+    acs = [
+        AffineConstraint(2, [5 => 0.5], 0.0),
+        AffineConstraint(5, [7 => 2.0, 1 => 1.0], 0.0),
+        AffineConstraint(7, [9 => 3.0], 0.0),
+    ]
+    for order in ([1, 2, 3], [3, 2, 1])
+        ch = ConstraintHandler(dh)
+        foreach(ac -> add!(ch, ac), acs[order])
+        add!(ch, Dirichlet(:u, getfacetset(dh.grid, "left"), Returns(0.0)))
+        close!(ch)
+        test_condense_rhs(ch)
+    end
+end
+
 @testset "AffineConstraint without constrained dof" begin
     grid = generate_grid(Line, (8,))
     dh = DofHandler(grid); add!(dh, :u, Lagrange{RefLine, 1}()); close!(dh)
