@@ -165,6 +165,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  - The warning about adding a `Dirichlet` constraint to a nodeset with sub-/super-parametric
    approximations is now only shown once per session instead of for every constraint.
    ([#1487])
+ - The condensation of the right-hand side in `project` for non-conforming grids
+   (`Ferrite._condense_rhs!`) now zeroes all prescribed dofs also when the master dof of
+   an affine constraint is prescribed. ([#1436], [#1591])
 
 ### Performance
 
@@ -1671,3 +1674,5 @@ poking into Ferrite internals:
 [#1469]: https://github.com/Ferrite-FEM/Ferrite.jl/pull/1469
 [#1472]: https://github.com/Ferrite-FEM/Ferrite.jl/pull/1472
 [#1561]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1561
+[#1436]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1436
+[#1591]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1591
