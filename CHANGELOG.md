@@ -149,6 +149,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    lower-triangle storage before modifying the system. Constraint application also
    rejects unsupported lower-triangle CSC storage.
  - Constraint matrices correctly account for affine constraints with prescribed masters.
+ - `apply_rhs!` now gives the same right-hand side as `apply!` when the master dof of an
+   affine constraint is prescribed. Previously, the prescribed value of the master dof could
+   be wrong in the solution, depending on the dof numbering.
  - CSC and CSR assembly correctly accumulate repeated interface dofs.
  - Fixed the single-argument `InterfaceValues(facetvalues)` constructor.
  - L2 projection supports complex scalar and tensor data.
