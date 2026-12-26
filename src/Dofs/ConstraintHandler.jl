@@ -286,19 +286,30 @@ function apply_rhs!(data::RHSData, f::AbstractVector, ch::ConstraintHandler, app
 end
 
 """
-    _condense_rhs!(f::AbstractVector, ch::ConstraintHandler)
+    condense_rhs!(f::AbstractVector, ch::ConstraintHandler)
 
 Condense the right-hand-side vector `f`, i.e. compute `f := C' f` where `C` is the
-constraint matrix, without access to the (already condensed) system matrix. This is the
-affine part of [`apply_rhs!`](@ref) and requires all constraints to be homogeneous
-(e.g. hanging node constraints from a [`ConformityConstraint`](@ref)).
+constraint matrix: the entries for affinely constrained dofs are distributed to their master
+dofs, and the entries for all prescribed dofs are then set to zero.
+
+Use this for force and residual vectors when there is no matrix to condense at the same time,
+e.g. when the residual is computed in every iteration but the preconditioner is only assembled
+once. When the matrix is available, use [`apply!`](@ref) or [`apply_zero!`](@ref) for both
+instead. Affine constraints have to be homogeneous (e.g. hanging node constraints from a
+[`ConformityConstraint`](@ref)), otherwise an error is thrown.
+
+!!! note
+    This is not the same as `apply_zero!(v, ch)`, which is for solution vectors: it computes
+    the values of constrained dofs from their master dofs, so for a force vector the
+    contributions from the constrained dofs would be lost.
 """
-function _condense_rhs!(f::AbstractVector, ch::ConstraintHandler)
-    @boundscheck checkbounds(f, ch.prescribed_dofs)
+function condense_rhs!(f::AbstractVector, ch::ConstraintHandler)
+    @assert isclosed(ch)
+    @assert length(f) >= ndofs(ch.dh)
     @inbounds for (i, pdof) in pairs(ch.prescribed_dofs)
         dofcoef = ch.dofcoefficients[i]
         if dofcoef !== nothing # if affine constraint
-            iszero(ch.inhomogeneities[i]) || error("_condense_rhs! requires homogeneous constraints")
+            iszero(ch.inhomogeneities[i]) || error("condense_rhs! requires homogeneous constraints")
             for (d, v) in dofcoef
                 f[d] += f[pdof] * v
             end
@@ -771,7 +782,8 @@ the same as for [`apply!`](@ref).
 
 Zero-out values in `v` corresponding to prescribed degrees of freedom and update values
 prescribed by affine constraints, such that if `a` fulfills the constraints,
-`a ± v` also will.
+`a ± v` also will. This is for solution vectors, use [`condense_rhs!`](@ref) for force and
+residual vectors.
 
 These methods are typically used in e.g. a Newton solver where the increment, `du`, should
 be prescribed to zero even for non-homogeneouos boundary conditions.
@@ -1150,7 +1162,7 @@ function _condense_sparse!(K::AbstractMatrix, f::AbstractVector, dofcoefficients
 end
 
 # Condense the right hand side: f := C' * f, for the constrained columns. Independent of the
-# matrix and of its storage. Distinct from `_condense_rhs!` above, which is the standalone
+# matrix and of its storage. Distinct from `condense_rhs!` above, which is the standalone
 # version used by `apply_rhs!` and which also zeroes the prescribed dofs.
 #
 # `dofmapping` maps a prescribed dof to its index in `dofcoefficients`, so inverting it lists

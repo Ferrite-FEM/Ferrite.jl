@@ -1701,13 +1701,17 @@ end # testset
 
 end # testset
 
-@testset "_condense_rhs! with prescribed master dofs" begin
+@testset "condense_rhs! with prescribed master dofs" begin
     function test_condense_rhs(ch)
         f = rand(ndofs(ch.dh))
-        fc = Ferrite._condense_rhs!(copy(f), ch)
+        fc = condense_rhs!(copy(f), ch)
         C, _ = Ferrite.create_constraint_matrix(ch)
         @test fc[ch.free_dofs] ≈ C' * f
         @test all(iszero, fc[ch.prescribed_dofs])
+        # (C' * f) ⋅ v == f ⋅ (C * v), where C * v is given by `apply_zero!`
+        v = rand(ndofs(ch.dh))
+        v[ch.prescribed_dofs] .= 0
+        @test fc ⋅ v ≈ f ⋅ apply_zero!(copy(v), ch)
         return
     end
 
@@ -1739,6 +1743,12 @@ end # testset
         close!(ch)
         test_condense_rhs(ch)
     end
+
+    # Only homogeneous affine constraints are supported
+    ch = ConstraintHandler(dh)
+    add!(ch, AffineConstraint(2, [5 => 0.5], 1.0))
+    close!(ch)
+    @test_throws ErrorException condense_rhs!(rand(ndofs(dh)), ch)
 end
 
 @testset "AffineConstraint without constrained dof" begin

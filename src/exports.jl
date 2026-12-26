@@ -173,6 +173,7 @@ export
     apply_rhs!,
     get_rhs_data,
     apply_zero!,
+    condense_rhs!,
     apply_local!,
     apply_assemble!,
     add!,
