@@ -103,6 +103,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  - Hessians in `CellValues` (`update_hessians = true`) are now supported for embedded
    elements, i.e. curves in 2D and 3D and surfaces in 3D.
    ([#1558])
+ - New function `condense_rhs!(f, ch)` for condensing a force or residual vector without
+   the matrix, e.g. when the preconditioner is only assembled once. Note that
+   `apply_zero!(v, ch)` should only be used for solution vectors. ([#1437])
 
 ### Deprecated
 
@@ -165,6 +168,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  - The warning about adding a `Dirichlet` constraint to a nodeset with sub-/super-parametric
    approximations is now only shown once per session instead of for every constraint.
    ([#1487])
+ - The condensation of the right-hand side in `project` for non-conforming grids
+   (`condense_rhs!`) now zeroes all prescribed dofs also when the master dof of
+   an affine constraint is prescribed. ([#1436], [#1591])
 
 ### Performance
 
@@ -1671,3 +1677,6 @@ poking into Ferrite internals:
 [#1469]: https://github.com/Ferrite-FEM/Ferrite.jl/pull/1469
 [#1472]: https://github.com/Ferrite-FEM/Ferrite.jl/pull/1472
 [#1561]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1561
+[#1436]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1436
+[#1437]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1437
+[#1591]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1591

@@ -399,7 +399,7 @@ function _project(proj::L2Projector, solver::AbstractL2Solver, qrs_rhs::Vector{<
         # Non-conforming grid: condense the rhs (f := C' f) to match the matrix
         # condensation from `close!`
         for col in eachcol(f)
-            _condense_rhs!(col, proj.ch)
+            condense_rhs!(col, proj.ch)
         end
     end
 

@@ -25,6 +25,7 @@ apply_local!
 apply_assemble!
 get_rhs_data
 apply_rhs!
+condense_rhs!
 Ferrite.RHSData
 ```
 
