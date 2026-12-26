@@ -149,6 +149,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    lower-triangle storage before modifying the system. Constraint application also
    rejects unsupported lower-triangle CSC storage.
  - Constraint matrices correctly account for affine constraints with prescribed masters.
+ - `apply_rhs!` now gives the same right-hand side as `apply!` when the master dof of an
+   affine constraint is prescribed. Previously, the prescribed value of the master dof could
+   be wrong in the solution, depending on the dof numbering. ([#1593])
  - CSC and CSR assembly correctly accumulate repeated interface dofs.
  - Fixed the single-argument `InterfaceValues(facetvalues)` constructor.
  - L2 projection supports complex scalar and tensor data.
@@ -1671,3 +1674,4 @@ poking into Ferrite internals:
 [#1469]: https://github.com/Ferrite-FEM/Ferrite.jl/pull/1469
 [#1472]: https://github.com/Ferrite-FEM/Ferrite.jl/pull/1472
 [#1561]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1561
+[#1593]: https://github.com/Ferrite-FEM/Ferrite.jl/pull/1593

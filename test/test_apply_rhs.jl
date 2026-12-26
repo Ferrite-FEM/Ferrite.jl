@@ -79,3 +79,34 @@ end
 
 u1, u2 = test_apply_rhs()
 @test u1 == u2
+
+@testset "apply_rhs! with prescribed master dofs" begin
+    # The rhs must be the same as from `apply!`/`apply_zero!`, and the solution must fulfill
+    # the constraints, independently of the order of the master and constrained dofs.
+    dh = close!(add!(DofHandler(generate_grid(Line, (5,))), :u, Lagrange{RefLine, 1}()))
+    n = ndofs(dh)
+    for (slave, master) in ((3, 1), (1, 3)), b in (0.0, 1.0)
+        ch = ConstraintHandler(dh)
+        add!(ch, AffineConstraint(slave, [master => 0.5], 0.2))
+        add!(ch, Dirichlet(:u, Set(master), Returns(b)))
+        add!(ch, Dirichlet(:u, Set(n), Returns(0.0)))
+        close!(ch)
+        K = allocate_matrix(dh, ch)
+        for i in 1:n, j in max(1, i - 1):min(n, i + 1)
+            K[i, j] = i == j ? 4.0 : -1.0
+        end
+        f = collect(1.0:n)
+        data = get_rhs_data(ch, K)
+
+        K1, f1, f2 = copy(K), copy(f), copy(f)
+        apply!(K1, f1, ch)
+        apply_rhs!(data, f2, ch)
+        @test f1 ≈ f2
+        @test apply!(K1 \ f2, ch)[master] ≈ (K1 \ f2)[master] ≈ b
+
+        K1, f1, f2 = copy(K), copy(f), copy(f)
+        apply_zero!(K1, f1, ch)
+        apply_rhs!(data, f2, ch, true)
+        @test f1 ≈ f2
+    end
+end

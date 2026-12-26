@@ -273,13 +273,16 @@ function apply_rhs!(data::RHSData, f::AbstractVector, ch::ConstraintHandler, app
     end
     @inbounds for (i, pdof) in pairs(ch.prescribed_dofs)
         dofcoef = ch.dofcoefficients[i]
-        b = ch.inhomogeneities[i]
         if dofcoef !== nothing # if affine constraint
             for (d, v) in dofcoef
                 f[d] += f[pdof] * v
             end
         end
-        bz = applyzero ? zero(eltype(f)) : b
+    end
+    # Set the prescribed dofs last since a master dof can also be prescribed (by e.g. a
+    # Dirichlet condition), and must then not get any contributions afterwards.
+    @inbounds for (i, pdof) in pairs(ch.prescribed_dofs)
+        bz = applyzero ? zero(eltype(f)) : ch.inhomogeneities[i]
         f[pdof] = bz * m
     end
     return
