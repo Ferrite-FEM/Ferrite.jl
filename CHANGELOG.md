@@ -103,6 +103,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
  - Hessians in `CellValues` (`update_hessians = true`) are now supported for embedded
    elements, i.e. curves in 2D and 3D and surfaces in 3D.
    ([#1558])
+ - Adaptive mesh refinement now supports 1D grids with `Line` cells: `ForestBWG` accepts them,
+   and `refine!`, `coarsen!`, `refine_and_coarsen!`, `balanceforest!`, `creategrid` and
+   `facetskeleton` work as in 2D and 3D. The resulting grids have no hanging nodes. ([#1431])
 
 ### Deprecated
 
@@ -1671,3 +1674,4 @@ poking into Ferrite internals:
 [#1469]: https://github.com/Ferrite-FEM/Ferrite.jl/pull/1469
 [#1472]: https://github.com/Ferrite-FEM/Ferrite.jl/pull/1472
 [#1561]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1561
+[#1431]: https://github.com/Ferrite-FEM/Ferrite.jl/issues/1431

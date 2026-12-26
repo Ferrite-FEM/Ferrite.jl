@@ -18,7 +18,7 @@ where the basic data structures are implemented from the first paper combined wi
 
 One of the most important concepts, which everything is based on, are space filling curves (SFC).
 In particular, [Z-order (also named Morton order, Morton space-filling curves)](https://en.wikipedia.org/wiki/Z-order_curve) are used in p4est.
-The basic idea is that each Octant (in 3D) or quadrant (in 2D) can be encoded by 2 quantities
+The basic idea is that each Octant (in 3D), quadrant (in 2D) or segment (in 1D) can be encoded by 2 quantities
 
 - the level `l`
 - the lower left (front) coordinates `xyz`
@@ -247,10 +247,29 @@ them.
 
 ```@docs
 Ferrite.AMR._balance_leaf!
+Ferrite.AMR.balance_vertex
 Ferrite.AMR._touches_tree_boundary
 Ferrite.AMR.inside
 Ferrite.AMR._maximum_size
 ```
+
+### One-dimensional forests
+
+The papers cover 2D and 3D, but a grid of `Line` cells fits into the same framework as a forest of
+binary trees. The generic algorithms run unchanged with `dim = 1`, and what is specific to 1D is
+simpler than in higher dimensions:
+
+- An octant has a single coordinate, so its morton index follows from it directly, without any
+  interleaving.
+- A face is a single vertex. Face `i` and corner `i` of an octant are the same point, and so are
+  the corresponding neighbors.
+- Two trees meet in exactly one vertex, without an orientation. The transform between their
+  coordinate systems is a mirroring if both trees touch the shared vertex with the same local
+  face, and a shift by the tree size otherwise.
+- The 2:1 balance only has to hold across vertices. Only one leaf per tree touches an interface,
+  see [`balance_vertex`](@ref Ferrite.AMR.balance_vertex).
+- A shared vertex is a vertex of both neighbors, whatever their levels are, so there are no
+  hanging nodes and the `conformity_info` of the materialized grid is empty.
 
 ## From a forest to a `NonConformingGrid`
 
@@ -495,7 +514,7 @@ creategrid(forest)
 │
 ├─ _merge_intertree_nodes!    # alias ids shared across tree boundaries (boundary tables)
 ├─ _global_numbering          # Alg 6.1: final dense ids in one sweep over E
-├─ _build_cells               # E columns → Quadrilateral / Hexahedron cells
+├─ _build_cells               # E columns → Line / Quadrilateral / Hexahedron cells
 └─ reconstruct_facetsets / reconstruct_cellsets   # carry named boundaries / subdomains onto the refined grid
 ```
 
@@ -558,7 +577,7 @@ Ferrite.AMR.reconstruct_cellsets
 
 Node identity is purely integer; physical positions enter only here. Each macro element (tree) is
 an isoparametric ``Q_1`` cell, so an octree coordinate is mapped to physical space by interpolating
-the tree's corner nodes with the bi-/trilinear Lagrange shape functions.
+the tree's corner nodes with the (bi-/tri-)linear Lagrange shape functions.
 
 ```@docs
 Ferrite.AMR._treecorners
@@ -584,7 +603,8 @@ leaf) — balance caps the level jump at one, so no ¼-points exist:
     c1 ●━━━━━━━○━━━━━━━● c2
 ```
 
-In 2D a face *is* an edge, so there is just the midpoint with its two masters. Because hanging
+In 2D a face *is* an edge, so there is just the midpoint with its two masters, and in 1D a face is
+a vertex, which cannot hang. Because hanging
 points are exactly the points the iterator never visits (the stop rule halts at the coarse
 leaf; see [The descent and the stop rule](@ref) above), they are created by the *feature that
 owns them* — detected via the mixed-level leaf support

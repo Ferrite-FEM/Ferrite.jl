@@ -19,12 +19,14 @@ and [IBWG2015](@citet).
 Builds an adaptive grid based on a non-adaptive one `grid` and a given max refinement level `b`,
 i.e. no leaf may be refined beyond level `b`.
 
-`b` must satisfy `0 ≤ b ≤ 30` in 2D and `0 ≤ b ≤ 19` in 3D, and defaults to those upper bounds
-(p4est's `P4EST_MAXLEVEL`/`P8EST_MAXLEVEL`). They are hard limits, not just defaults: a larger
-`b` makes octree coordinates exceed the per-axis bit budget of the `UInt64` boundary-table keys
-that [`creategrid`](@ref Ferrite.AMR.creategrid) uses to identify nodes across tree boundaries.
-An out-of-range `b` therefore throws a `DomainError` rather than silently producing a grid with
-wrongly merged nodes.
+`grid` must consist of `Line`, `Quadrilateral` or `Hexahedron` cells only (1D, 2D or 3D).
+
+`b` must satisfy `0 ≤ b ≤ 30` in 1D and 2D and `0 ≤ b ≤ 19` in 3D, and defaults to those upper
+bounds (p4est's `P4EST_MAXLEVEL`/`P8EST_MAXLEVEL`; 1D uses the 2D value). They are hard limits,
+not just defaults: a larger `b` makes octree coordinates exceed the per-axis bit budget of the
+`UInt64` boundary-table keys that [`creategrid`](@ref Ferrite.AMR.creategrid) uses to identify
+nodes across tree boundaries. An out-of-range `b` therefore throws a `DomainError` rather than
+silently producing a grid with wrongly merged nodes.
 """
 struct ForestBWG{dim, C <: OctreeBWG, T <: Real} <: Ferrite.AbstractGrid{dim}
     cells::Vector{C}
@@ -42,7 +44,7 @@ function ForestBWG(grid::Ferrite.AbstractGrid{dim}, b = DEFAULT_MAXLEVEL[dim]) w
     cells = getcells(grid)
     C = eltype(cells)
     @assert isconcretetype(C)
-    @assert (C == Quadrilateral && dim == 2) || (C == Hexahedron && dim == 3)
+    @assert (C == Line && dim == 1) || (C == Quadrilateral && dim == 2) || (C == Hexahedron && dim == 3)
     topology = ExclusiveTopology(grid)
     cells = OctreeBWG.(grid.cells, b)
     nodes = getnodes(grid)
@@ -66,10 +68,11 @@ Ferrite.get_reference_dimension(g::ForestBWG, cellid::Int) = Ferrite.get_referen
 # a point is an octant + boundary index; physical positions are emitted only at the very
 # end), so an in-range coordinate packs losslessly:
 #
-# Octree coords lie in `[0, 2^b]` with `b ≤ DEFAULT_MAXLEVEL[dim]` (`30`/`19` for 2D/3D):
-# 31 bits/axis × 2 = 62 bits (2D) and 21 bits/axis × 3 = 63 bits (3D) both fit a `UInt64` with
-# no overlap. Works for `Int` and `Int32` coords alike (`UInt64` of equal values agree). Only
-# ever called on in-range, non-negative coords (`_bnd_lookup` bounds-checks first).
+# Octree coords lie in `[0, 2^b]` with `b ≤ DEFAULT_MAXLEVEL[dim]` (`30`/`30`/`19` for 1D/2D/3D):
+# 31 bits (1D), 31 bits/axis × 2 = 62 bits (2D) and 21 bits/axis × 3 = 63 bits (3D) all fit a
+# `UInt64` with no overlap. Works for `Int` and `Int32` coords alike (`UInt64` of equal values
+# agree). Only ever called on in-range, non-negative coords (`_bnd_lookup` bounds-checks first).
+@inline _packcoord(c::NTuple{1, <:Integer}) = UInt64(c[1])
 @inline _packcoord(c::NTuple{2, <:Integer}) = UInt64(c[1]) | (UInt64(c[2]) << 31)
 @inline _packcoord(c::NTuple{3, <:Integer}) = UInt64(c[1]) | (UInt64(c[2]) << 21) | (UInt64(c[3]) << 42)
 
@@ -540,9 +543,9 @@ provisional id that `p` is merged onto, so the per-node canonical lookup in `cre
 array index.
 """
 function _merge_intertree_nodes!(forest::ForestBWG{dim}, bnd::Vector{Vector{Tuple{UInt64, Int}}}, alias::Vector{Int}) where {dim}
-    _perm = dim == 2 ? 𝒱₂_perm : 𝒱₃_perm
-    _perminv = dim == 2 ? 𝒱₂_perm_inv : 𝒱₃_perm_inv
-    node_map = dim < 3 ? node_map₂ : node_map₃
+    _perm = _face_perm(dim)
+    _perminv = _face_perm_inv(dim)
+    node_map = _node_perm(dim)
     facet_neighborhood = Ferrite.get_facet_facet_neighborhood(forest)
     # Only leaves touching the tree boundary can carry shared nodes; collect them once per
     # tree (Morton order preserved) so the per-face/per-edge walks below skip the interior.
@@ -663,7 +666,7 @@ end
 Materialize the cell vector from the element-node matrix `E` (provisional ids, z-order slots):
 column `gid` is cell `gid`'s connectivity, remapped through `final_of_prov` to the final node
 ids and reordered to Ferrite's vertex order via `node_map`, wrapped in cell type `CT`
-(`Quadrilateral`/`Hexahedron`). A top-level function barrier so the cell construction compiles
+(`Line`/`Quadrilateral`/`Hexahedron`). A top-level function barrier so the cell construction compiles
 concretely (building cells in the type-unstable `creategrid` body boxes every cell).
 """
 function _build_cells(::Type{CT}, E::Matrix{Int}, node_map, final_of_prov::Vector{Int}, ::Val{NV}) where {CT, NV}
@@ -691,8 +694,8 @@ high face), and the contributing local face index is exactly the root face index
 each leaf's `faces`.
 """
 function reconstruct_facetsets(forest::ForestBWG{dim}) where {dim}
-    _perm = dim == 2 ? 𝒱₂_perm : 𝒱₃_perm
-    _perm_inv = dim == 2 ? 𝒱₂_perm_inv : 𝒱₃_perm_inv
+    _perm = _face_perm(dim)
+    _perm_inv = _face_perm_inv(dim)
     new_facesets = typeof(forest.facetsets)()
     for (facetsetname, facetset) in forest.facetsets
         new_facetset = typeof(facetset)()
@@ -799,6 +802,24 @@ function balance_edge(forest, k, e, k′, e′, o, s)
 end
 
 """
+    balance_vertex(forest::ForestBWG{1}, k′, c′, o)
+
+1D counterpart of the balance primitives above: the tree `k′` meets the pivot octant `o` of
+another tree in its corner `c′`. Exactly one leaf of `k′` touches that corner, the first or the
+last one of the sorted leaf list, and it is refined until it is at most one level coarser than
+`o`. The loop matters in 1D: in 2D/3D a level jump of more than two is closed step by step
+through the graded leaves along the shared face, but here `o` is the only leaf at the interface.
+"""
+function balance_vertex(forest::ForestBWG{1}, k′, c′, o)
+    neighbor_tree = forest.cells[k′]
+    touching_leaf() = c′ == 1 ? first(neighbor_tree.leaves) : last(neighbor_tree.leaves)
+    while touching_leaf().l + 1 < o.l
+        refine_octant!(neighbor_tree, touching_leaf())
+    end
+    return
+end
+
+"""
     _touches_tree_boundary(o::OctantBWG{dim}, b) -> Bool
 
 `true` iff octant `o` has a face on its tree's boundary (some axis anchor at `0` or at the root
@@ -820,15 +841,20 @@ of by `balancetree`; this function only propagates balance across tree boundarie
 the `possibleneighbors` of `o`, keeps those lying outside the current tree (reachable only
 through a corner/face/edge connection to another tree), decodes the neighbour type from the
 `possibleneighbors` index `s_i`, maps the pivot's local index into the neighbour tree via the
-permutation tables, and calls `balance_face`/`balance_corner`/`balance_edge` to refine the
-neighbour tree where the balance condition requires it.
+permutation tables, and calls `balance_face`/`balance_corner`/`balance_edge` (`balance_vertex` in
+1D) to refine the neighbour tree where the balance condition requires it.
 """
 function _balance_leaf!(forest::ForestBWG{dim}, k, tree, o, perm_face, perm_face_inv, perm_corner, perm_corner_inv, rootfaces, rootedges, rootvertices, facet_neighborhood) where {dim}
     ss = possibleneighbors(o, o.l, tree.b)
     # s_i indexes possibleneighbors (encodes the neighbourhood type); skip in-tree neighbours inline.
     for (s_i, s) in enumerate(ss)
         inside(s, tree.b) && continue
-        if dim == 2
+        if dim == 1 # `s` leaves the tree through its vertex `s_i`, the only kind of connection
+            for vertex_connection in forest.topology.vertex_vertex_neighbor[k, perm_corner[s_i]]
+                k′, c′ = vertex_connection[1], perm_corner_inv[vertex_connection[2]]
+                balance_vertex(forest, k′, c′, o)
+            end
+        elseif dim == 2
             if s_i <= 4 #corner neighbor, only true for 2D see possibleneighbors
                 if vertex(o, s_i, tree.b) == rootvertices[s_i]
                     # pivot corner at the tree's corner: balance across the macro (pure vertex)
@@ -978,10 +1004,10 @@ max-refined forest. On return the invariant holds globally — the non-conformit
 Algorithm 17 of [BWG2011](@citet).
 """
 function balanceforest!(forest::ForestBWG{dim}) where {dim}
-    perm_face = dim == 2 ? 𝒱₂_perm : 𝒱₃_perm
-    perm_face_inv = dim == 2 ? 𝒱₂_perm_inv : 𝒱₃_perm_inv
-    perm_corner = dim == 2 ? node_map₂ : node_map₃
-    perm_corner_inv = dim == 2 ? node_map₂_inv : node_map₃_inv
+    perm_face = _face_perm(dim)
+    perm_face_inv = _face_perm_inv(dim)
+    perm_corner = _node_perm(dim)
+    perm_corner_inv = _node_perm_inv(dim)
     root_ = root(dim)
     nrefcells = 0
     facet_neighborhood = Ferrite.get_facet_facet_neighborhood(forest)
@@ -1237,6 +1263,30 @@ function transform_facet_remote(forest::ForestBWG, k::T1, f::T1, o::OctantBWG{di
     end
 end
 
+# 1D: a face is a vertex, so there are no tangential axes and no orientation. What is left of
+# Algorithm 8 is the normal coordinate: mirrored if the two faces sit on the same side of their
+# trees, shifted by the root extent otherwise.
+function transform_facet_remote(forest::ForestBWG, k::T1, f::T1, o::OctantBWG{1, <:Any, T2}) where {T1 <: Integer, T2 <: Integer}
+    f′ = _neighbor_face_1d(forest, k, f)
+    return _transform_facet_1d(f, f′, _face_side(f′), o, forest.cells[1].b)
+end
+
+# The face index (p4est numbering) of the tree on the other side of face `f` of tree `k`.
+_neighbor_face_1d(forest::ForestBWG{1}, k, f) = 𝒱₁_perm_inv[forest.topology.vertex_vertex_neighbor[k, 𝒱₁_perm[f]][1][2]]
+
+# Common kernel of the 1D `transform_facet`/`transform_facet_remote`; `side` is the side of the
+# target tree on which the transformed octant is attached.
+function _transform_facet_1d(f, f′, side, o::OctantBWG{1, <:Any, T}, b) where {T}
+    rootsize = _maximum_size(b)
+    x = o.xyz[1]
+    x′ = if _face_side(f) == _face_side(f′) # mirror
+        (side == 0 ? 0 : 2 * rootsize) - x - _compute_size(b, o.l)
+    else                                    # shift
+        x + (side == 0 ? -rootsize : rootsize)
+    end
+    return OctantBWG(o.l, (T(x′),))
+end
+
 transform_facet_remote(forest::ForestBWG, f::FacetIndex, oct::OctantBWG) = transform_facet_remote(forest, f[1], f[2], oct)
 
 """
@@ -1347,6 +1397,11 @@ function transform_facet(forest::ForestBWG, k::T1, f::T1, o::OctantBWG{3, <:Any,
     return OctantBWG(o.l, xyz)
 end
 
+function transform_facet(forest::ForestBWG, k::T1, f::T1, o::OctantBWG{1, <:Any, T2}) where {T1 <: Integer, T2 <: Integer}
+    f′ = _neighbor_face_1d(forest, k, f)
+    return _transform_facet_1d(f, f′, _face_side(f), o, forest.cells[1].b)
+end
+
 transform_facet(forest::ForestBWG, f::FacetIndex, oct::OctantBWG) = transform_facet(forest, f[1], f[2], oct)
 
 """
@@ -1380,8 +1435,8 @@ Algorithm 12 in [BWG2011](@citet) to transform corner into different octree coor
 Follows exactly the version of the paper by taking `oct` and looking from the neighbor octree coordinate system (neighboring to `k`,`v`) at `oct`.
 """
 function transform_corner_remote(forest::ForestBWG, k::T1, c::T1, oct::OctantBWG{dim, N, T2}, inside::Bool) where {dim, N, T1 <: Integer, T2 <: Integer}
-    _perm = dim == 2 ? node_map₂ : node_map₃
-    _perminv = dim == 2 ? node_map₂_inv : node_map₃_inv
+    _perm = _node_perm(dim)
+    _perminv = _node_perm_inv(dim)
     k′, c′′ = forest.topology.vertex_vertex_neighbor[k, _perm[c]][1]
     c′ = _perminv[c′′] # assign c′ once so the ntuple closure below doesn't box it
     b = forest.cells[k].b
@@ -1589,8 +1644,10 @@ function _build_part_table(dim::Int)
     end
     return tab
 end
+const _PARTSUPP1 = _build_part_table(1)
 const _PARTSUPP2 = _build_part_table(2)
 const _PARTSUPP3 = _build_part_table(3)
+@inline _part_mask(::Val{1}, A::Int, σ::Int, combo::Int) = @inbounds _PARTSUPP1[(A * 2 + σ) * 3 + combo + 1]
 @inline _part_mask(::Val{2}, A::Int, σ::Int, combo::Int) = @inbounds _PARTSUPP2[(A * 4 + σ) * 9 + combo + 1]
 @inline _part_mask(::Val{3}, A::Int, σ::Int, combo::Int) = @inbounds _PARTSUPP3[(A * 8 + σ) * 27 + combo + 1]
 
@@ -2023,11 +2080,13 @@ Collect all *inter-tree* hanging-node constraints of `forest` into `cons2`/`cons
 shared tree face (found via the facet–facet neighbourhood), seed [`_iter_interface!`](@ref) with
 the two tree roots and let it descend both sides in lock-step. The forest-level counterpart of
 the intra-tree face/edge callbacks; together they capture every hanging node of the materialized
-grid. Single-tree forests have no shared faces, so this is a no-op there.
+grid. Single-tree forests have no shared faces, so this is a no-op there, and in 1D a shared face
+is a single vertex, which cannot hang.
 """
 function _iterate_interface_hanging!(cons2, cons4, E::Matrix{Int}, offsets::Vector{Int}, forest::ForestBWG{dim}) where {dim}
-    perm = dim == 2 ? 𝒱₂_perm : 𝒱₃_perm
-    perminv = dim == 2 ? 𝒱₂_perm_inv : 𝒱₃_perm_inv
+    dim == 1 && return
+    perm = _face_perm(dim)
+    perminv = _face_perm_inv(dim)
     fn = Ferrite.get_facet_facet_neighborhood(forest)
     r = root(dim)
     for (k, tree) in enumerate(forest.cells)
@@ -2315,6 +2374,7 @@ end
 Materialize a `ForestBWG` (a forest of adaptively refined octrees) into a `NonConformingGrid`.
 The returned grid can be used like any Ferrite grid, complete with the hanging-node constraints
 (`conformity_info`) and the transferred boundary and subdomain sets (`facetsets`, `cellsets`).
+In 1D cells only meet in vertices, so there are no hanging nodes and `conformity_info` is empty.
 
 !!! warning "Only `facetsets` and `cellsets` are transferred"
     The `vertexsets` and `nodesets` of the base grid are **not** carried onto the materialized
@@ -2351,8 +2411,8 @@ hanging vertices are simple feature midpoints with non-hanging masters, and it i
 unbalanced forest leaves element vertices without node ids, which raises an error).
 """
 function creategrid(forest::ForestBWG{dim, C, T}) where {dim, C, T}
-    node_map = dim == 2 ? node_map₂ : node_map₃
-    celltype = dim == 2 ? Quadrilateral : Hexahedron
+    node_map = _node_perm(dim)
+    celltype = dim == 1 ? Line : dim == 2 ? Quadrilateral : Hexahedron
     NV = 2^dim
     ncells = getncells(forest)
     ntrees = length(forest.cells)
@@ -2440,7 +2500,7 @@ function (v::FacetSkeletonVisitor{dim})(c::IteratePoint{dim}, ls::LeafSupport) w
     (p == 0 || p == v.maxsize) && return               # tree-boundary face
     fbelow = v.perm[2 * d]                             # facet toward the face of a leaf below it (+ side)
     fabove = v.perm[2 * d - 1]                         # ... of a leaf above it (- side)
-    if length(ls) == 2                                 # conforming: one equal-size leaf per side
+    if length(ls) == 2                                 # conforming: one leaf per side (equal-size, except in 1D)
         below1 = Int(ls[1].xyz[d]) != p
         push!(
             v.skel, (
@@ -2544,7 +2604,9 @@ per leaf-level facet interface, as a pair of `FacetIndex` into the grid returned
 interface the pair holds the two equal-size cells sharing the facet. For a non-conforming
 (hanging) interface each **fine subfacet** gets its own pair, fine side first and the
 coarse cell's facet second — the orientation facet-jump (Kelly-type) error estimators
-integrate: over the fine subfacet, evaluating the neighbour on the coarse side.
+integrate: over the fine subfacet, evaluating the neighbour on the coarse side. In 1D every
+interface is a single vertex and gets exactly one pair, also between cells of different size;
+the order within such a pair is unspecified.
 
 Domain-boundary facets are not part of the skeleton: a `FacetIndex` of the materialized
 grid that appears in no pair lies on the domain boundary, so the boundary is recovered by
@@ -2563,8 +2625,8 @@ hanging-constraint detection.
 Requires a 2:1-balanced forest (see [`balanceforest!`](@ref)), like `creategrid`.
 """
 function Ferrite.facetskeleton(forest::ForestBWG{dim}) where {dim}
-    perm = dim == 2 ? 𝒱₂_perm : 𝒱₃_perm
-    perminv = dim == 2 ? 𝒱₂_perm_inv : 𝒱₃_perm_inv
+    perm = _face_perm(dim)
+    perminv = _face_perm_inv(dim)
     offsets = _element_offsets(forest)
     skel = NTuple{2, FacetIndex}[]
 

@@ -44,11 +44,17 @@ end
     for i in 1:length(Ferrite.AMR.edge_perm)
         @test i == Ferrite.AMR.edge_perm_inv[Ferrite.AMR.edge_perm[i]]
     end
+    for i in 1:length(Ferrite.AMR.𝒱₁_perm)
+        @test i == Ferrite.AMR.𝒱₁_perm_inv[Ferrite.AMR.𝒱₁_perm[i]]
+    end
     for i in 1:length(Ferrite.AMR.𝒱₂_perm)
         @test i == Ferrite.AMR.𝒱₂_perm_inv[Ferrite.AMR.𝒱₂_perm[i]]
     end
     for i in 1:length(Ferrite.AMR.𝒱₃_perm)
         @test i == Ferrite.AMR.𝒱₃_perm_inv[Ferrite.AMR.𝒱₃_perm[i]]
+    end
+    for i in 1:length(Ferrite.AMR.node_map₁)
+        @test i == Ferrite.AMR.node_map₁_inv[Ferrite.AMR.node_map₁[i]]
     end
     for i in 1:length(Ferrite.AMR.node_map₂)
         @test i == Ferrite.AMR.node_map₂_inv[Ferrite.AMR.node_map₂[i]]
@@ -88,6 +94,15 @@ end
     #maxlevel = 10 takes too long
     maxlevel = 6
     levels = collect(1:maxlevel)
+    morton_ids = [1:(2^l) for l in levels]
+    for (level, morton_range) in zip(levels, morton_ids)
+        for morton_id in morton_range
+            octant = Ferrite.AMR.OctantBWG(1, level, morton_id, maxlevel)
+            # in 1D the morton index just counts the segments of a level from left to right
+            @test octant.xyz == ((morton_id - 1) * 2^(maxlevel - level),)
+            @test Int(Ferrite.AMR.morton(octant, level, maxlevel)) == morton_id
+        end
+    end
     morton_ids = [1:(2^(2 * l)) for l in levels]
     for (level, morton_range) in zip(levels, morton_ids)
         for morton_id in morton_range
@@ -158,9 +173,39 @@ end
     @test Ferrite.AMR.corner_neighbor(Ferrite.AMR.OctantBWG(2, (2, 0)), 4, 3) == Ferrite.AMR.OctantBWG(2, (4, 2))
 end
 
+@testset "OctantBWG Operations 1D" begin
+    b = 3
+    o = Ferrite.AMR.OctantBWG(2, (4,))
+    @test o isa Ferrite.AMR.OctantBWG{1, 2}
+    @test o == Ferrite.AMR.OctantBWG(1, 2, 3, b)
+    @test Ferrite.AMR.root(1) == Ferrite.AMR.OctantBWG(0, (0,))
+    @test Ferrite.AMR.child_id(o, b) == 1
+    @test Ferrite.AMR.parent(o, b) == Ferrite.AMR.OctantBWG(1, (4,))
+    @test Ferrite.AMR.child_id(Ferrite.AMR.parent(o, b), b) == 2
+    @test Ferrite.AMR.children(o, b) == (Ferrite.AMR.OctantBWG(3, (4,)), Ferrite.AMR.OctantBWG(3, (5,)))
+    @test Ferrite.AMR.descendants(o, b) == (Ferrite.AMR.OctantBWG(3, (4,)), Ferrite.AMR.OctantBWG(3, (5,)))
+
+    # a face is a single vertex, so face and corner neighbors coincide
+    @test Ferrite.AMR.vertices(o, b) == ((4,), (6,))
+    @test Ferrite.AMR.faces(o, b) == (((4,),), ((6,),))
+    left, right = Ferrite.AMR.OctantBWG(2, (2,)), Ferrite.AMR.OctantBWG(2, (6,))
+    @test Ferrite.AMR.facet_neighbor(o, 1, b) == Ferrite.AMR.corner_neighbor(o, 1, b) == left
+    @test Ferrite.AMR.facet_neighbor(o, 2, b) == Ferrite.AMR.corner_neighbor(o, 2, b) == right
+    @test Ferrite.AMR.possibleneighbors(o, o.l, b) == (left, right)
+    @test Ferrite.AMR.inside(right, b)
+    @test !Ferrite.AMR.inside(Ferrite.AMR.facet_neighbor(right, 2, b), b)
+    @test Ferrite.AMR.facet_neighbor(o, Int32(1), Int32(b)) == left
+    @test Ferrite.AMR.corner_neighbor(o, Int32(1), Int32(b)) == left
+
+    @test Ferrite.AMR.contains_facet(((4,),), ((4,),))
+    @test !Ferrite.AMR.contains_facet(((4,),), ((6,),))
+
+    @test sprint(show, MIME"text/plain"(), o) == "OctantBWG{1,2,$Int}\n   l = 2\n   x = 4\n"
+end
+
 @testset "isancestor" begin
     b = 5
-    for dim in (2, 3)
+    for dim in (1, 2, 3)
         r = Ferrite.AMR.root(dim)
         first_child = Ferrite.AMR.children(r, b)[1]
         grandchild = Ferrite.AMR.children(first_child, b)[1]
