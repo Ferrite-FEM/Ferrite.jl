@@ -131,7 +131,7 @@ include(joinpath(@__DIR__, "test_utils.jl"))
     #TODO iterate over all rotated versions and check if det J > 0
 end
 
-@testset "Materializing Float32 grid $dim D" for (dim, CT) in ((2, Quadrilateral), (3, Hexahedron))
+@testset "Materializing Float32 grid $dim D" for (dim, CT) in ((1, Line), (2, Quadrilateral), (3, Hexahedron))
     # ForestBWG is generic in the coordinate type T: a Float32 grid must survive the whole
     # pipeline (forest -> refine -> balance -> creategrid -> conformity constraints) and come
     # out Float32-typed, with coordinates matching the Float64 reference up to eps(Float32).
@@ -166,7 +166,7 @@ end
     @test length(ch.prescribed_dofs) == length(transferred32.conformity_info)
 end
 
-@testset "cellset transfer $dim D" for (dim, CT) in ((2, Quadrilateral), (3, Hexahedron))
+@testset "cellset transfer $dim D" for (dim, CT) in ((1, Line), (2, Quadrilateral), (3, Hexahedron))
     # Every leaf inherits the cellset membership of its macro (tree) cell, so the macro
     # cellsets must survive creategrid: same names, covering exactly the leaves of their trees.
     grid = generate_grid(CT, ntuple(_ -> 2, dim))
@@ -198,7 +198,7 @@ end
     @test Ferrite.getcellsets(unrefined) == Ferrite.getcellsets(grid)
 end
 
-@testset "vertex/node sets are not transferred $dim D" for (dim, CT) in ((2, Quadrilateral), (3, Hexahedron))
+@testset "vertex/node sets are not transferred $dim D" for (dim, CT) in ((1, Line), (2, Quadrilateral), (3, Hexahedron))
     # creategrid only carries cellsets and facetsets onto the refined grid. The forest keeps
     # the macro vertex/node sets, but the materialized grid has both empty -- documented on
     # `creategrid`/`NonConformingGrid`, pinned here so the behaviour cannot drift silently.
@@ -417,6 +417,22 @@ end
         return pairs
     end
 
+    # 1D: one pair per interior vertex, also where cells of different size meet and where a
+    # tree is reversed
+    for reversed in (false, true)
+        grid = generate_grid(Line, (3,))
+        reversed && (grid.cells[2] = Line(reverse(grid.cells[2].nodes)))
+        forest = ForestBWG(grid, 5)
+        @test length(Ferrite.facetskeleton(forest)) == 2
+        Ferrite.refine!(forest, [2])
+        Ferrite.refine!(forest, [2])
+        Ferrite.balanceforest!(forest)
+        tg = Ferrite.AMR.creategrid(forest)
+        skel = Ferrite.facetskeleton(forest)
+        @test length(skel) == getncells(tg) - 1
+        check_skeleton_geometry(tg, skel, 1)
+    end
+
     # 2x1: refine cell 1 once -> 4 intra-tree conforming + 2 inter-tree hanging pairs
     grid = generate_grid(Quadrilateral, (2, 1))
     forest = ForestBWG(grid, 3)
@@ -545,4 +561,52 @@ end
     @test getncells(g) == 64
     @test length(g.nodes) == 81 # (2^3 + 1)^2
     @test isempty(g.conformity_info)
+end
+
+@testset "1D creategrid" begin
+    # Three trees where the middle one may be reversed, refined towards an interior point
+    for reversed in (false, true)
+        macrogrid = generate_grid(Line, (3,))
+        cells = copy(getcells(macrogrid))
+        reversed && (cells[2] = Line(reverse(cells[2].nodes)))
+        grid = Grid(cells, Ferrite.getnodes(macrogrid))
+        addfacetset!(grid, "left", x -> x[1] ≈ -1.0)
+        addfacetset!(grid, "right", x -> x[1] ≈ 1.0)
+
+        forest = ForestBWG(grid, 8)
+        point = 0.3
+        for _ in 1:4
+            tg = Ferrite.AMR.creategrid(forest)
+            marked = findall(1:getncells(tg)) do cellid
+                xa, xb = getcoordinates(tg, cellid)
+                minmax(xa[1], xb[1])[1] <= point <= minmax(xa[1], xb[1])[2]
+            end
+            Ferrite.AMR.refine!(forest, marked)
+            Ferrite.AMR.balanceforest!(forest)
+        end
+        tg = Ferrite.AMR.creategrid(forest)
+
+        @test tg isa Ferrite.AMR.NonConformingGrid{1}
+        @test getcelltype(tg) == Line
+        @test getncells(tg) == getncells(forest) > 3
+        # every node is shared by the cells that meet there, and no node hangs
+        @test getnnodes(tg) == getncells(tg) + 1
+        @test allunique(n.x for n in Ferrite.getnodes(tg))
+        @test isempty(tg.conformity_info)
+
+        # the cells cover the domain without gaps or overlaps, and neighbors are 2:1 balanced
+        intervals = sort!([minmax((x[1] for x in getcoordinates(tg, c))...) for c in 1:getncells(tg)])
+        @test first(intervals)[1] ≈ -1.0
+        @test last(intervals)[2] ≈ 1.0
+        for ((a1, b1), (a2, b2)) in zip(intervals, intervals[2:end])
+            @test b1 == a2
+            @test 0.4 < (b1 - a1) / (b2 - a2) < 2.1
+        end
+
+        # the boundary sets hold exactly the facet at the end of the domain
+        for (name, x) in (("left", -1.0), ("right", 1.0))
+            cellid, facet = only(getfacetset(tg, name))
+            @test getcoordinates(tg, cellid)[facet][1] ≈ x
+        end
+    end
 end

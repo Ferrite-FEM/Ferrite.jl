@@ -13,19 +13,25 @@ const ncorners_edge = ncorners_face2D
 
 # `DEFAULT_MAXLEVEL[dim]`: default *and* largest admissible maximum refinement level for
 # `dim`. The 2D/3D values are p4est's `P4EST_MAXLEVEL`/`P8EST_MAXLEVEL`, which bound the
-# octant coordinates to 32 bits. Pass `b` explicitly to `ForestBWG(grid, b)` to use a
+# octant coordinates to 32 bits. p4est has no 1D variant; 1D uses the 2D value, which keeps
+# the coordinates within 32 bits as well. Pass `b` explicitly to `ForestBWG(grid, b)` to use a
 # smaller limit; larger ones are rejected (see `_check_maxlevel`).
-const DEFAULT_MAXLEVEL = (0, 30, 19)
+const DEFAULT_MAXLEVEL = (30, 30, 19)
 
 @noinline function _throw_maxlevel(dim, b)
-    msg = "maximum refinement level b = $b is out of range for a $(dim)D forest, it must satisfy 0 ≤ b ≤ $(DEFAULT_MAXLEVEL[dim]) (p4est's $(dim == 2 ? "P4EST_MAXLEVEL" : "P8EST_MAXLEVEL")). Beyond it an octree coordinate no longer fits the UInt64 keys of the cross-tree boundary node tables, whose collisions would silently merge unrelated nodes."
+    reason = if dim == 1
+        "Beyond it an octree coordinate no longer fits 32 bits."
+    else
+        "This is p4est's $(dim == 2 ? "P4EST_MAXLEVEL" : "P8EST_MAXLEVEL"). Beyond it an octree coordinate no longer fits the UInt64 keys of the cross-tree boundary node tables, whose collisions would silently merge unrelated nodes."
+    end
+    msg = "maximum refinement level b = $b is out of range for a $(dim)D forest, it must satisfy 0 ≤ b ≤ $(DEFAULT_MAXLEVEL[dim]). $reason"
     return throw(DomainError(b, msg))
 end
 
 # Validate a tree's maximum refinement level: `b` must lie in `0:DEFAULT_MAXLEVEL[dim]`, since a
-# larger `b` pushes octree coordinates past the per-axis bit budget of `_packcoord`, whose keys
-# would then collide and silently merge unrelated nodes across tree boundaries. Called from the
-# `OctreeBWG` constructors, i.e. on every path into `ForestBWG`.
+# larger `b` pushes octree coordinates past 32 bits (1D) or the per-axis bit budget of `_packcoord`
+# (2D/3D), whose keys would then collide and silently merge unrelated nodes across tree
+# boundaries. Called from the `OctreeBWG` constructors, i.e. on every path into `ForestBWG`.
 @inline function _check_maxlevel(dim::Integer, b::Integer)
     (0 <= b <= DEFAULT_MAXLEVEL[dim]) || _throw_maxlevel(dim, b)
     return b
@@ -56,7 +62,9 @@ function OctantBWG(dim::Integer, l::T1, m::T2, b::T1 = DEFAULT_MAXLEVEL[dim]) wh
         y = y | (h * ((m - _one) & _two^(dim * i + _one)) ÷ _two^((dim - _one) * i + _one))
         z = z | (h * ((m - _one) & _two^(dim * i + _two)) ÷ _two^((dim - _one) * i + _two))
     end
-    return if dim < 3
+    return if dim == 1
+        OctantBWG{1, 2, T1}(l, (x,))
+    elseif dim == 2
         OctantBWG{2, 4, T1}(l, (x, y))
     else
         OctantBWG{3, 8, T1}(l, (x, y, z))
@@ -100,6 +108,7 @@ morton(octant::OctantBWG{dim, N, T1}, l::T2, b::T3) where {dim, N, T1 <: Integer
 
 Base.zero(::Type{OctantBWG{3, 8}}) = OctantBWG(3, 0, 1)
 Base.zero(::Type{OctantBWG{2, 4}}) = OctantBWG(2, 0, 1)
+Base.zero(::Type{OctantBWG{1, 2}}) = OctantBWG(1, 0, 1)
 root(dim::T) where {T <: Integer} = zero(OctantBWG{dim, 2^dim})
 
 nchilds(::Type{OctantBWG{dim, N, T}}) where {dim, N, T} = N
@@ -172,11 +181,14 @@ end
 
 Octree (integer) coordinates of the corners of local face `f` of `octant` (`f ∈ 1:2dim`, p4est
 face order). Two corners in 2D, four in 3D, obtained from the face→corner lookup `𝒱₂`/`𝒱₃` and
-[`vertex`](@ref). The plural [`faces`](@ref) builds the full set.
+[`vertex`](@ref). In 1D a face is a single corner, and face `f` is corner `f`. The plural
+[`faces`](@ref) builds the full set.
 """
 function face(octant::OctantBWG{2}, f::Integer, b::Integer)
     return ntuple(i -> vertex(octant, 𝒱₂[f, i], b), 2)
 end
+
+face(octant::OctantBWG{1}, f::Integer, b::Integer) = (vertex(octant, f, b),)
 
 function face(octant::OctantBWG{3}, f::Integer, b::Integer)
     return ntuple(i -> vertex(octant, 𝒱₃[f, i], b), 4)
@@ -186,7 +198,7 @@ end
     faces(octant::OctantBWG{dim}, b::Integer)
 
 Computes all faces of a given `octant`. Each face is encoded within the octree coordinates i.e. by integers.
-Further, each face consists of either two two-dimensional integer coordinates or four three-dimensional integer coordinates.
+Further, each face consists of one one-dimensional, two two-dimensional or four three-dimensional integer coordinates.
 """
 function faces(octant::OctantBWG{dim}, b::Integer) where {dim}
     _nfaces = 2 * dim
@@ -288,6 +300,8 @@ end
 
 OctreeBWG{3, 8}(nodes::NTuple, b = DEFAULT_MAXLEVEL[3]) = OctreeBWG{3, 8, Int64}([zero(OctantBWG{3, 8})], Int64(_check_maxlevel(3, b)), nodes)
 OctreeBWG{2, 4}(nodes::NTuple, b = DEFAULT_MAXLEVEL[2]) = OctreeBWG{2, 4, Int64}([zero(OctantBWG{2, 4})], Int64(_check_maxlevel(2, b)), nodes)
+OctreeBWG{1, 2}(nodes::NTuple, b = DEFAULT_MAXLEVEL[1]) = OctreeBWG{1, 2, Int64}([zero(OctantBWG{1, 2})], Int64(_check_maxlevel(1, b)), nodes)
+OctreeBWG(cell::Line, b = DEFAULT_MAXLEVEL[1]) = OctreeBWG{1, 2}(cell.nodes, b)
 OctreeBWG(cell::Quadrilateral, b = DEFAULT_MAXLEVEL[2]) = OctreeBWG{2, 4}(cell.nodes, b)
 OctreeBWG(cell::Hexahedron, b = DEFAULT_MAXLEVEL[3]) = OctreeBWG{3, 8}(cell.nodes, b)
 
@@ -434,6 +448,13 @@ p4est_opposite_edge_index(e) = ((e - 1) ⊻ 0b11) + 1
 end
 
 """
+    possibleneighbors(o::OctantBWG{1}, l, b)
+Returns a tuple of the two possible neighbors, left and right of `o`. In 1D a face is a single
+vertex, so these are the corner and the face neighbors at once.
+"""
+possibleneighbors(o::OctantBWG{1}, l, b) = ntuple(i -> facet_neighbor(o, i, b), Val(2))
+
+"""
     possibleneighbors(o::OctantBWG{2}, l, b)
 Returns a tuple of possible neighbors, where the first four are corner neighbors that are exclusively connected via a corner.
 The other four possible neighbors are face neighbors. Always returns the full `NTuple` (type-stable);
@@ -490,10 +511,11 @@ end
     contains_facet(mface, sface) -> Bool
 
 Whether the sub-facet `sface` is geometrically contained in the master facet `mface`, both given
-as octree corner coordinates. In 2D the facets are axis-aligned segments and containment is an
-interval test along the shared axis; in 3D `mface` is a face and `sface` is accepted iff its
-[`center`](@ref) lies inside `mface`'s bounding box. Used to decide whether a leaf face lies on a
-coarse/root face (refinement interfaces, boundary-set transfer).
+as octree corner coordinates. In 1D the facets are single points and containment is equality; in
+2D they are axis-aligned segments and containment is an interval test along the shared axis; in 3D
+`mface` is a face and `sface` is accepted iff its [`center`](@ref) lies inside `mface`'s bounding
+box. Used to decide whether a leaf face lies on a coarse/root face (refinement interfaces,
+boundary-set transfer).
 """
 function contains_facet(mface::Tuple{Tuple{T1, T1}, Tuple{T1, T1}}, sface::Tuple{Tuple{T2, T2}, Tuple{T2, T2}}) where {T1 <: Integer, T2 <: Integer}
     if mface[1][1] == sface[1][1] && mface[2][1] == sface[2][1] # vertical
@@ -504,6 +526,8 @@ function contains_facet(mface::Tuple{Tuple{T1, T1}, Tuple{T1, T1}}, sface::Tuple
         return false
     end
 end
+
+contains_facet(mface::Tuple{Tuple{T1}}, sface::Tuple{Tuple{T2}}) where {T1 <: Integer, T2 <: Integer} = mface == sface
 
 # The center test is exact here (not just a heuristic): octant faces are dyadic — their size is
 # a power of two and their position a multiple of that size — so two axis-aligned dyadic faces
@@ -675,6 +699,12 @@ function facet_neighbor(octant::OctantBWG{2, N, T}, f::T, b::T = DEFAULT_MAXLEVE
     y += ((f == T(3)) ? -h : ((f == T(4)) ? h : zero(T)))
     return OctantBWG(l, (x, y))
 end
+function facet_neighbor(octant::OctantBWG{1, N, T}, f::T, b::T = DEFAULT_MAXLEVEL[1]) where {N, T <: Integer}
+    h = T(_compute_size(b, octant.l))
+    x = octant.xyz[1]
+    x += (f == T(1)) ? -h : h
+    return OctantBWG(octant.l, (x,))
+end
 facet_neighbor(o::OctantBWG{dim, N, T1}, f::T2, b::T3) where {dim, N, T1 <: Integer, T2 <: Integer, T3 <: Integer} = facet_neighbor(o, T1(f), T1(b))
 
 reference_faces_bwg(::Type{Ferrite.RefHypercube{2}}) = ((1, 3), (2, 4), (1, 2), (3, 4))
@@ -707,7 +737,8 @@ edge_neighbor(o::OctantBWG{3, N, T1}, e::T2, b::T3) where {N, T1 <: Integer, T2 
 
 """
     corner_neighbor(octant::OctantBWG, c::Integer, b::Integer)
-Computes the corner neighbor octant which is only connected by the corner `c` to `octant`
+Computes the corner neighbor octant which is only connected by the corner `c` to `octant`.
+In 1D the corners are the faces, so this is the same octant as [`facet_neighbor`](@ref)'s.
 """
 function corner_neighbor(octant::OctantBWG{3, N, T}, c::T, b::T = DEFAULT_MAXLEVEL[3]) where {N, T <: Integer}
     c -= one(T)
@@ -733,6 +764,7 @@ function corner_neighbor(octant::OctantBWG{2, N, T}, c::T, b::T = DEFAULT_MAXLEV
     y = oy + ((c & _two) - _one) * h
     return OctantBWG(l, (x, y))
 end
+corner_neighbor(octant::OctantBWG{1, N, T}, c::T, b::T = DEFAULT_MAXLEVEL[1]) where {N, T <: Integer} = facet_neighbor(octant, c, b)
 corner_neighbor(o::OctantBWG{dim, N, T1}, c::T2, b::T3) where {dim, N, T1 <: Integer, T2 <: Integer, T3 <: Integer} = corner_neighbor(o, T1(c), T1(b))
 
 function Base.show(io::IO, ::MIME"text/plain", o::OctantBWG{3, N, M}) where {N, M}
@@ -747,6 +779,13 @@ function Base.show(io::IO, ::MIME"text/plain", o::OctantBWG{2, N, M}) where {N, 
     println(io, "OctantBWG{2,$N,$M}")
     println(io, "   l = $(o.l)")
     return println(io, "   xy = $x,$y")
+end
+
+function Base.show(io::IO, ::MIME"text/plain", o::OctantBWG{1, N, M}) where {N, M}
+    x = o.xyz[1]
+    println(io, "OctantBWG{1,$N,$M}")
+    println(io, "   l = $(o.l)")
+    return println(io, "   x = $x")
 end
 
 # Cold-path error so the hot `_compute_size` stays tiny and inlinable.
@@ -1039,3 +1078,16 @@ const node_map₃_inv = [
     8,
     7,
 ]
+
+# In 1D the p4est and Ferrite numberings of the two vertices agree, and face `i` is vertex `i`.
+const node_map₁ = [1, 2]
+const node_map₁_inv = [1, 2]
+const 𝒱₁_perm = [1, 2]
+const 𝒱₁_perm_inv = [1, 2]
+
+# The permutation tables for a given dimension: face and node indices from p4est to Ferrite
+# (`_face_perm`/`_node_perm`) and back (`*_inv`).
+_face_perm(dim::Integer) = dim == 1 ? 𝒱₁_perm : dim == 2 ? 𝒱₂_perm : 𝒱₃_perm
+_face_perm_inv(dim::Integer) = dim == 1 ? 𝒱₁_perm_inv : dim == 2 ? 𝒱₂_perm_inv : 𝒱₃_perm_inv
+_node_perm(dim::Integer) = dim == 1 ? node_map₁ : dim == 2 ? node_map₂ : node_map₃
+_node_perm_inv(dim::Integer) = dim == 1 ? node_map₁_inv : dim == 2 ? node_map₂_inv : node_map₃_inv

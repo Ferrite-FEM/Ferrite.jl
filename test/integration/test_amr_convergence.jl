@@ -39,6 +39,7 @@ end
 
 @testset "AMR convergence analysis" begin
     @testset "$interpolation" for (interpolation, L2target) in (
+            (Lagrange{RefLine, 1}(), 5.0e-4),
             (Lagrange{RefQuadrilateral, 1}(), 1.0e-3),
             (Lagrange{RefHexahedron, 1}(), 5.0e-3),
         )
@@ -80,7 +81,8 @@ end
         @test rate ≈ (Ferrite.getorder(interpolation) + 1) / dim atol = 0.2
         # Marking only a subset of the cells must have produced hanging nodes
         # at some point, otherwise the conformity machinery was not exercised.
-        @test solved_nonconforming_grid
+        # In 1D cells only meet in vertices, so no node can ever hang.
+        @test solved_nonconforming_grid == (dim > 1)
         # The final adaptive solution has to pass the pointwise and norm
         # checks, which in particular validates the hanging node constraints.
         testatol = ConvergenceTestHelper.get_test_tolerance(interpolation)

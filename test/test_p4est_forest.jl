@@ -907,7 +907,11 @@ end
     @test_throws DomainError ForestBWG(generate_grid(Quadrilateral, (2, 1)), 31)
     @test_throws DomainError ForestBWG(generate_grid(Hexahedron, (2, 1, 1)), 20)
     @test_throws DomainError ForestBWG(generate_grid(Quadrilateral, (2, 1)), -1)
+    @test_throws DomainError ForestBWG(generate_grid(Line, (2,)), 31)
+    @test_throws DomainError ForestBWG(generate_grid(Line, (2,)), -1)
     # the bounds themselves are admissible and are the defaults
+    @test ForestBWG(generate_grid(Line, (2,)), 30).cells[1].b == 30
+    @test ForestBWG(generate_grid(Line, (2,))).cells[1].b == 30
     @test ForestBWG(generate_grid(Quadrilateral, (2, 1)), 30).cells[1].b == 30
     @test ForestBWG(generate_grid(Hexahedron, (2, 1, 1)), 19).cells[1].b == 19
     @test ForestBWG(generate_grid(Quadrilateral, (2, 1))).cells[1].b == 30
@@ -970,7 +974,7 @@ end
     @test getncells(forest) == 19 # 16 at level 3, 3 at level 1
 end
 
-@testset "batch coarsen!(forest, cellids) $dim D" for (dim, CT) in ((2, Quadrilateral), (3, Hexahedron))
+@testset "batch coarsen!(forest, cellids) $dim D" for (dim, CT) in ((1, Line), (2, Quadrilateral), (3, Hexahedron))
     nchild = 2^dim
 
     # batch coarsen! inverts batch refine!: refining cell 1 then coarsening its children
@@ -1031,26 +1035,27 @@ end
     @test getncells(fe) == m
 end
 
-@testset "refine_and_coarsen! $dim D" for (dim, CT) in ((2, Quadrilateral), (3, Hexahedron))
+@testset "refine_and_coarsen! $dim D" for (dim, CT) in ((1, Line), (2, Quadrilateral), (3, Hexahedron))
     nchild = 2^dim
-    ntree = 2^dim # (2,2[,2]) grid: one tree per octant
+    ntree = 2^dim # (2[,2[,2]]) grid: one tree per octant
+    reftree = min(3, ntree) # a neighbor of tree 1
 
     # fused single pass, no balancing: coarsen tree 1's family (ids 1:nchild) while refining
-    # the first leaf of tree 3 (global id 2*nchild + 1). Both ids resolve against the
+    # the first leaf of tree `reftree`. Both ids resolve against the
     # ORIGINAL numbering, so the coarsen is not thrown off by the refine.
     forest = ForestBWG(generate_grid(CT, ntuple(_ -> 2, dim)), 4)
     Ferrite.AMR.refine_all!(forest, 1)
     n0 = getncells(forest)
-    refid = 2 * nchild + 1
+    refid = (reftree - 1) * nchild + 1
     Ferrite.AMR.refine_and_coarsen!(forest, collect(1:nchild), [refid]; balance = false)
     @test getncells(forest) == n0 - (nchild - 1) + (nchild - 1)
-    @test length(forest.cells[1].leaves) == 1              # tree 1 coarsened to root
-    @test length(forest.cells[3].leaves) == 2 * nchild - 1 # tree 3 leaf 1 refined
+    @test length(forest.cells[1].leaves) == 1                    # tree 1 coarsened to root
+    @test length(forest.cells[reftree].leaves) == 2 * nchild - 1 # leaf 1 of `reftree` refined
     for tree in forest.cells
         @test issorted(tree.leaves)
     end
 
-    # with balancing (default), the coarsened tree 1 sits next to tree 3's finer cells and is
+    # with balancing (default), the coarsened tree 1 sits next to finer cells of `reftree` and is
     # re-refined to restore 2:1; the result is a valid grid creategrid accepts
     balanced = ForestBWG(generate_grid(CT, ntuple(_ -> 2, dim)), 4)
     Ferrite.AMR.refine_all!(balanced, 1)
@@ -1073,5 +1078,89 @@ end
     # conflict: a refine id inside a family being coarsened (reachable with any-sibling policy)
     c2 = ForestBWG(generate_grid(CT, ntuple(_ -> 2, dim)), 4)
     Ferrite.AMR.refine_all!(c2, 1)
-    @test_throws ArgumentError Ferrite.AMR.refine_and_coarsen!(c2, [1], [3]; require_all_siblings = false)
+    @test_throws ArgumentError Ferrite.AMR.refine_and_coarsen!(c2, [1], [nchild]; require_all_siblings = false)
+end
+
+@testset "1D forest" begin
+    # Two and three trees on [-1, 1], optionally with some of the lines reversed, such that all
+    # combinations of local vertices meet at the tree interfaces.
+    function line_grid(ncells, reversed = ())
+        grid = generate_grid(Line, (ncells,))
+        for i in reversed
+            grid.cells[i] = Line(reverse(grid.cells[i].nodes))
+        end
+        return grid
+    end
+    levels(tree) = [leaf.l for leaf in tree.leaves]
+
+    @testset "inter-tree transforms" begin
+        o(l, x) = Ferrite.AMR.OctantBWG(l, (x,))
+        b = 3
+        # (reversed trees, face of tree 1, face of tree 2,
+        #  leaf in tree 1, the same leaf in the coordinates of tree 2)
+        cases = (
+            ((), 2, 1, o(2, 4), o(2, -4)),       # shift
+            ((1, 2), 1, 2, o(2, 2), o(2, 10)),   # shift
+            ((2,), 2, 2, o(2, 4), o(2, 10)),     # mirror
+            ((1,), 1, 1, o(2, 2), o(2, -4)),     # mirror
+        )
+        for (reversed, f1, f2, o1, o2) in cases
+            forest = ForestBWG(line_grid(2, reversed), b)
+            @test Ferrite.AMR.transform_facet_remote(forest, FacetIndex(1, f1), o1) == o2
+            @test Ferrite.AMR.transform_facet(forest, FacetIndex(2, f2), o1) == o2
+            # and back
+            @test Ferrite.AMR.transform_facet_remote(forest, FacetIndex(2, f2), o2) == o1
+            @test Ferrite.AMR.transform_facet(forest, FacetIndex(1, f1), o2) == o1
+            # A face is a corner in 1D: for the leaf that touches the interface the facet and
+            # the corner transforms agree.
+            touching = o(2, f1 == 1 ? 0 : 6)
+            @test Ferrite.AMR.transform_facet_remote(forest, FacetIndex(1, f1), touching) ==
+                Ferrite.AMR.transform_corner_remote(forest, VertexIndex(1, f1), touching, false)
+        end
+    end
+
+    @testset "balancing" begin
+        # within a tree
+        forest = ForestBWG(line_grid(1), 5)
+        Ferrite.AMR.refine!(forest, 1)
+        Ferrite.AMR.refine!(forest, 2)
+        Ferrite.AMR.refine!(forest, 2)
+        @test levels(forest.cells[1]) == [1, 3, 3, 2]
+        Ferrite.AMR.balanceforest!(forest)
+        @test levels(forest.cells[1]) == [2, 2, 3, 3, 2]
+
+        # Across a tree interface. A single balancing call has to close a level jump of
+        # arbitrary size: only one leaf touches the interface from each side.
+        for reversed in ((), (1,), (2,), (1, 2))
+            forest = ForestBWG(line_grid(2, reversed), 6)
+            fine = forest.cells[1]
+            toward_interface(tree, isreversed) = isreversed ? first(tree.leaves) : last(tree.leaves)
+            for _ in 1:4
+                Ferrite.AMR.refine_octant!(fine, toward_interface(fine, 1 in reversed))
+            end
+            @test sort(levels(fine)) == [1, 2, 3, 4, 4]
+            Ferrite.AMR.balanceforest!(forest)
+            fine, coarse = forest.cells # balancing replaces the trees
+            @test levels(fine) == (1 in reversed ? [4, 4, 3, 2, 1] : [1, 2, 3, 4, 4])
+            @test levels(coarse) == (2 in reversed ? [1, 2, 3, 3] : [3, 3, 2, 1])
+            @test issorted(fine.leaves) && issorted(coarse.leaves)
+            # balancing is idempotent
+            n = getncells(forest)
+            Ferrite.AMR.balanceforest!(forest)
+            @test getncells(forest) == n
+        end
+
+        # through a whole tree into the next one
+        forest = ForestBWG(line_grid(3, (2,)), 6)
+        for _ in 1:5
+            Ferrite.AMR.refine_octant!(forest.cells[1], last(forest.cells[1].leaves))
+        end
+        Ferrite.AMR.refine_octant!(forest.cells[2], forest.cells[2].leaves[1])
+        Ferrite.AMR.refine_octant!(forest.cells[2], forest.cells[2].leaves[1])
+        Ferrite.AMR.refine_octant!(forest.cells[2], forest.cells[2].leaves[1])
+        Ferrite.AMR.balanceforest!(forest)
+        @test levels(forest.cells[1]) == [1, 2, 3, 4, 5, 5]
+        @test levels(forest.cells[2]) == [3, 3, 2, 2, 3, 4, 4]
+        @test levels(forest.cells[3]) == [2, 2, 1]
+    end
 end

@@ -6,8 +6,8 @@ By refining the mesh in regions where the solution exhibits features of interest
 This refinement can be achieved in different fashions by either adjusting the mesh size (h-adaptivity), the polynomial order of the Ansatz functions (p-adaptivity) or the nodal positions (r-adaptivity).
 
 Ferrite.jl supports efficient h-adaptivity through a p4est type of implementation.
-This approach is designed to handle unstructured hexahedral (in 3D) and quadrilateral (in 2D) meshes.
-A further restriction of the p4est type of implementation is isotropic refinement, meaning that an element is always subdivided uniformly in all directions: a quadrilateral is split into four and a hexahedron into eight children.
+This approach is designed to handle unstructured hexahedral (in 3D) and quadrilateral (in 2D) meshes, and it also covers line meshes (in 1D).
+A further restriction of the p4est type of implementation is isotropic refinement, meaning that an element is always subdivided uniformly in all directions: a line is split into two, a quadrilateral into four and a hexahedron into eight children.
 Anisotropic refinement, where an element is subdivided along only some of its axes, is not supported.
 
 In AMR different phenomena and vocabulary emerge which we group into the following aspects
@@ -47,6 +47,8 @@ x-----------x-----------x               x-----x-----x-----------x
 ```
 The newly introduced nodes 10 and 11 lie on the domain boundary and node 12 is shared by all four new elements, so none of them is hanging.
 However, the nodes 13 and 14 lie on edges of the neighboring coarser elements without being nodes of those elements and are therefore hanging.
+
+In 1D there are no hanging nodes: neighboring elements only meet at a vertex, and that vertex belongs to both of them regardless of their size.
 
 ### Implications of hanging nodes
 
