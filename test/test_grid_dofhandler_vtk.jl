@@ -365,6 +365,77 @@ end
         @test Ferrite.create_cellset(mixed_grid, h; condition = :any) == Set([1, 2])
         @test Ferrite.create_cellset(mixed_grid, h; condition = :center) == Set([1, 2]) # triangle center 4/3 < 1.5
     end
+
+    @testset "Facetset conditions" begin
+        # Bottom facets (local facet 1) are [-1, -0.5], [-0.5, 0], [0, 0.5], [0.5, 1] in x
+        grid = generate_grid(Quadrilateral, (4, 1))
+
+        f = x -> x[2] ≈ -1 && x[1] < 0.3
+        @test Ferrite.create_facetset(grid, f; condition = :all) == Set([FacetIndex(1, 1), FacetIndex(2, 1)])
+        @test Ferrite.create_facetset(grid, f; condition = :center) == Set([FacetIndex(1, 1), FacetIndex(2, 1), FacetIndex(3, 1)]) # center 0.25 < 0.3
+        # `:any` also includes the vertical facets with a node on the bottom
+        @test Ferrite.create_facetset(grid, f; condition = :any) == Set(
+            [FacetIndex(1, 1), FacetIndex(1, 2), FacetIndex(1, 4), FacetIndex(2, 1), FacetIndex(2, 2), FacetIndex(2, 4), FacetIndex(3, 1), FacetIndex(3, 4)]
+        )
+
+        g = x -> x[2] ≈ -1 && x[1] < 0.2
+        @test Ferrite.create_facetset(grid, g; condition = :center) == Set([FacetIndex(1, 1), FacetIndex(2, 1)]) # center 0.25 > 0.2
+
+        # The `all` keyword is kept for backwards compatibility, `condition` takes precedence
+        @test Ferrite.create_facetset(grid, f) == Ferrite.create_facetset(grid, f; condition = :all)
+        @test Ferrite.create_facetset(grid, f; all = true) == Ferrite.create_facetset(grid, f; condition = :all)
+        @test Ferrite.create_facetset(grid, f; all = false) == Ferrite.create_facetset(grid, f; condition = :any)
+        @test Ferrite.create_facetset(grid, f; all = true, condition = :any) == Ferrite.create_facetset(grid, f; condition = :any)
+
+        # Through addfacetset!
+        addfacetset!(grid, "center", f; condition = :center)
+        addfacetset!(grid, "any", f; all = false)
+        @test getfacetset(grid, "center") == Ferrite.create_facetset(grid, f; condition = :center)
+        @test getfacetset(grid, "any") == Ferrite.create_facetset(grid, f; condition = :any)
+        @test_throws ArgumentError addfacetset!(grid, "foo", f; condition = :foo)
+
+        # For linear cells, the facet center is the mean of the facet's vertices
+        for C in (Line, Triangle, Quadrilateral, Tetrahedron, Hexahedron, Wedge, Pyramid)
+            dim = Ferrite.getrefdim(C)
+            grid = generate_grid(C, ntuple(_ -> 2, dim))
+            centers = Vec{dim, Float64}[]
+            Ferrite.create_facetset(grid, x -> (push!(centers, x); true); condition = :center)
+            expected = [
+                sum(n -> get_node_coordinate(grid, n), facet) / length(facet)
+                    for cell in getcells(grid) for facet in Ferrite.facets(cell)
+            ]
+            @test centers ≈ expected
+        end
+
+        # Complementary predicates partition the facets with `:center` (but not with `:all`)
+        grid = generate_grid(Triangle, (10, 10))
+        n_facets = sum(nfacets, getcells(grid))
+        inside = Ferrite.create_facetset(grid, x -> norm(x) ≤ 1; condition = :center)
+        outside = Ferrite.create_facetset(grid, x -> norm(x) > 1; condition = :center)
+        @test isempty(intersect(inside, outside))
+        @test length(inside) + length(outside) == n_facets
+        inside_all = Ferrite.create_facetset(grid, x -> norm(x) ≤ 1; condition = :all)
+        outside_all = Ferrite.create_facetset(grid, x -> norm(x) > 1; condition = :all)
+        @test length(inside_all) + length(outside_all) < n_facets
+
+        # Curved facet: the center follows the geometry, here (0, -1.2) for the bottom facet
+        curved_grid = generate_grid(QuadraticQuadrilateral, (1, 1))
+        transform_coordinates!(curved_grid, x -> Vec(x[1], x[2] + 0.2 * x[2] * (1 - x[1]^2)))
+        @test Ferrite.create_facetset(curved_grid, x -> x[2] < -1.1; condition = :center) == Set([FacetIndex(1, 1)])
+
+        # Mixed grid (cells with different number of nodes and facets)
+        mixed_grid = Grid(
+            [Quadrilateral((1, 2, 3, 4)), Triangle((3, 2, 5))],
+            [Node(x) for x in (Vec(0.0, 0.0), Vec(1.0, 0.0), Vec(1.0, 1.0), Vec(0.0, 1.0), Vec(2.0, 0.0))]
+        )
+        h = x -> x[1] > 0.9
+        @test Ferrite.create_facetset(mixed_grid, h; condition = :center) ==
+            Set([FacetIndex(1, 2), FacetIndex(2, 1), FacetIndex(2, 2), FacetIndex(2, 3)])
+
+        # Embedded grid
+        shell_grid = Grid([Quadrilateral((1, 2, 3, 4))], [Node(Vec(x, y, x)) for (x, y) in ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))])
+        @test Ferrite.create_facetset(shell_grid, x -> x[3] > 0.4 && x[2] < 0.1; condition = :center) == Set([FacetIndex(1, 1)])
+    end
 end
 
 @testset "Grid topology" begin

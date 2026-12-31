@@ -55,24 +55,33 @@ addnodeset!(grid::AbstractGrid, name::String, f::Function) =
 
 """
     addfacetset!(grid::AbstractGrid, name::String, faceid::AbstractVecOrSet{FacetIndex})
-    addfacetset!(grid::AbstractGrid, name::String, f::Function; all::Bool = true)
+    addfacetset!(grid::AbstractGrid, name::String, f::Function; condition::Symbol = :all)
 
 Adds a facetset to the grid with key `name`.
 A facetset maps a `String` key to a `OrderedSet` of tuples corresponding to `(global_cell_id, local_facet_id)`.
 Facetsets can be used to initialize `Dirichlet` boundary conditions for the `ConstraintHandler`.
-`all=true` implies that `f(x)` must return `true` for all nodal coordinates `x` on the facet if the facet
-should be added to the set, otherwise it suffices that `f(x)` returns `true` for one node.
+
+When a function `f(x)` is given, the facet is added to the set depending on `condition`:
+
+ - `condition = :all`: `f(x)` must return `true` for all vertex coordinates, `x`, of the facet.
+ - `condition = :any`: `f(x)` must return `true` for at least one vertex coordinate, `x`, of the facet.
+ - `condition = :center`: `f(x)` must return `true` for the physical coordinate, `x`, corresponding to the center of the reference facet.
+
+The keyword `all` is kept for backwards compatibility: `all = true` is equivalent to
+`condition = :all` and `all = false` to `condition = :any`. If `condition` is given it takes
+precedence over `all`.
 
 ```julia
 addfacetset!(grid, "right", Set((FacetIndex(2, 2), FacetIndex(4, 2)))) #see grid manual example for reference
 addfacetset!(grid, "clamped", x -> norm(x[1]) ≈ 0.0) #see incompressible elasticity example for reference
+addfacetset!(grid, "load", x -> x[2] ≈ 1.0 && x[1] < 0.5; condition = :center) #add facets at x[2] = 1 whose center has x[1] < 0.5
 ```
 """
 addfacetset!(grid::AbstractGrid, name::String, set::AbstractVecOrSet{FacetIndex}) =
     _addset!(grid, name, set, getfacetsets(grid))
 
-addfacetset!(grid::AbstractGrid, name::String, f::Function; all::Bool = true) =
-    _addset!(grid, name, create_facetset(grid, f; all = all), getfacetsets(grid))
+addfacetset!(grid::AbstractGrid, name::String, f::Function; all::Bool = true, condition::Symbol = all ? :all : :any) =
+    _addset!(grid, name, create_facetset(grid, f; condition), getfacetsets(grid))
 
 """
     addvertexset!(grid::AbstractGrid, name::String, faceid::AbstractVecOrSet{FaceIndex})
@@ -240,7 +249,44 @@ end
 create_vertexset(grid::AbstractGrid, f::Function; kwargs...) = _create_set(f, grid, VertexIndex; kwargs...)
 create_edgeset(grid::AbstractGrid, f::Function; kwargs...) = _create_set(f, grid, EdgeIndex; kwargs...)
 create_faceset(grid::AbstractGrid, f::Function; kwargs...) = _create_set(f, grid, FaceIndex; kwargs...)
-create_facetset(grid::AbstractGrid, f::Function; kwargs...) = _create_set(f, grid, FacetIndex; kwargs...)
+
+function create_facetset(grid::AbstractGrid, f::Function; all::Bool = true, condition::Symbol = all ? :all : :any)
+    condition in (:all, :any, :center) ||
+        throw(ArgumentError("unsupported facetset condition `:$condition`, expected `:all`, `:any` or `:center`"))
+    condition === :center && return _create_facetset_from_centers(f, grid)
+    return _create_set(f, grid, FacetIndex; all = condition === :all)
+end
+
+function _create_facetset_from_centers(f::Function, grid::AbstractGrid{dim}) where {dim}
+    set = OrderedSet{FacetIndex}()
+    T = get_coordinate_eltype(grid)
+    # Resized per cell, since the number of nodes can differ between cells in a mixed grid
+    cell_coordinates = Vector{Vec{dim, T}}()
+    # Since we loop over the cells in order the resulting set will be sorted
+    for (cell_idx, cell) in enumerate(getcells(grid))
+        resize!(cell_coordinates, nnodes(cell))
+        getcoordinates!(cell_coordinates, grid, cell)
+        interpolation = geometric_interpolation(cell)
+        for facet_idx in 1:nfacets(cell)
+            ξ = facetcenter(getrefshape(interpolation), T, facet_idx)
+            x = spatial_coordinate(interpolation, ξ, cell_coordinates)
+            f(x) && push!(set, FacetIndex(cell_idx, facet_idx))
+        end
+    end
+    return set
+end
+
+# Center of the reference facet, in the coordinates of the reference cell
+function facetcenter(::Type{refshape}, ::Type{T}, facet::Int) where {T, refdim, refshape <: AbstractRefShape{refdim}}
+    ξ = if refdim < 3
+        zero(Vec{1, T})
+    elseif length(reference_facets(refshape)[facet]) == 3
+        cellcenter(RefTriangle, T)
+    else
+        cellcenter(RefQuadrilateral, T)
+    end
+    return facet_to_element_transformation(ξ, refshape, facet)
+end
 
 create_boundaryvertexset(grid::AbstractGrid, top::ExclusiveTopology, f::Function; kwargs...) = _create_boundaryset(f, grid, top, VertexIndex; kwargs...)
 create_boundaryedgeset(grid::AbstractGrid, top::ExclusiveTopology, f::Function; kwargs...) = _create_boundaryset(f, grid, top, EdgeIndex; kwargs...)
